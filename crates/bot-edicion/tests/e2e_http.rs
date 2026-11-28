@@ -4,9 +4,9 @@
 //! Ejecución (desde la raíz del proyecto; el servicio debe estar ARRIBA):
 //!
 //! ```text
-//! docker compose -f compose.dev.yaml build bot-edicion
-//! docker compose -f compose.dev.yaml up -d bot-edicion
-//! docker compose -f compose.dev.yaml run --rm dev \
+//! docker compose -f dev.compose.yml build bot-edicion
+//! docker compose -f dev.compose.yml up -d bot-edicion
+//! docker compose -f dev.compose.yml run --rm dev \
 //!   cargo test -p bot-edicion --features live -- --test-threads=1 e2e_http
 //! ```
 //!

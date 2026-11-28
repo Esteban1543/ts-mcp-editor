@@ -1,6 +1,6 @@
 //! `cargo xtask live`: suites LIVE en serie, con `--test-threads=1`, parando en
 //! la primera que falla y mostrando la cola de su salida.
-//! Requiere el fixture ARRIBA: `docker compose -f compose.dev.yaml up -d teaspeak`.
+//! Requiere el fixture ARRIBA: `docker compose -f dev.compose.yml up -d teaspeak`.
 
 use std::process::Command;
 
@@ -15,7 +15,7 @@ const PRIVILEGE_KEY: &str = "BOT_EDICION_PRIVILEGE_KEY";
 
 pub fn run() -> Result<(), String> {
     println!(
-        "live: se requiere el fixture ARRIBA (docker compose -f compose.dev.yaml up -d teaspeak);"
+        "live: se requiere el fixture ARRIBA (docker compose -f dev.compose.yml up -d teaspeak);"
     );
     println!("live: cada suite puede tardar ~1-2 min; se ejecutan en serie con --test-threads=1.");
 

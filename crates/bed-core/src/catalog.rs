@@ -2548,7 +2548,7 @@ mod tests {
     /// etiquetas) dentro del dev container:
     ///
     /// ```sh
-    /// docker compose -f compose.dev.yaml run --rm dev bash -lc \
+    /// docker compose -f dev.compose.yml run --rm dev bash -lc \
     ///   'BOT_EDICION_CATALOG_OUT=/work/data/permissions_catalog.json \
     ///    cargo test -p bed-core --lib regen_catalog_snapshot -- --ignored'
     /// ```

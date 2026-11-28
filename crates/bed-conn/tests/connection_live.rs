@@ -1,10 +1,10 @@
 //! Tests EN VIVO del actor de conexión contra el fixture local (tarea 1.3).
 //!
-//! Requiere el servicio `teaspeak` de `compose.dev.yaml` corriendo en
+//! Requiere el servicio `teaspeak` de `dev.compose.yml` corriendo en
 //! `teaspeak:9987` UDP (TeaSpeak 1.5.6). Ejecutar DENTRO del contenedor dev:
 //!
 //! ```text
-//! docker compose -f compose.dev.yaml run --rm dev \
+//! docker compose -f dev.compose.yml run --rm dev \
 //!   cargo test -p bed-conn --features live -- --test-threads=1
 //! ```
 //!
@@ -44,7 +44,7 @@ use bed_conn::connection::{BedConnection, ClientMode, ConnState, ConnectParams};
 use bed_conn::error::TsError;
 use tsclientlib::Identity;
 
-/// Dirección del fixture (servicio `teaspeak` de compose.dev.yaml).
+/// Dirección del fixture (servicio `teaspeak` de dev.compose.yml).
 const ADDRESS: &str = "teaspeak:9987";
 
 /// Plazo holgado para el handshake + burst (incluye la posible subida de

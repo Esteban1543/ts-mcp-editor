@@ -8,7 +8,7 @@
 //! Ejecución (desde la raíz del proyecto):
 //!
 //! ```text
-//! docker compose -f compose.dev.yaml run --rm \
+//! docker compose -f dev.compose.yml run --rm \
 //!   -e BOT_EDICION_LIVE_PROFILE=local dev \
 //!   cargo test -p bot-edicion --features live -- --test-threads=1 tools_conn_live
 //! ```

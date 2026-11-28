@@ -5,8 +5,9 @@
 # En la imagen NO va código del proyecto, NO va vendor/ y NO van datos:
 # catálogo y plantillas van embebidos (include_str!) y la identidad/estado
 # viven en el volumen /data (D17/D18). Sólo linux/amd64 (D23).
-# Build desde el host: docker build -f docker/Dockerfile -t bot-edicion:<ver> .
-# (o `cargo xtask dist`, que arma además el paquete entregable en dist/).
+# Build desde el host: `docker compose up --build -d` (compose.yaml de la
+# raíz, PRODUCCIÓN) — o directo:
+#   docker build -f docker/Dockerfile -t bot-edicion:<ver> .
 
 # --- Etapa 1: toolchain completo (mismo canal que dev para que rustup no
 # descargue nada al ver rust-toolchain.toml).
@@ -55,8 +56,8 @@ FROM gcr.io/distroless/base-debian12:nonroot
 
 COPY --from=build /lib/x86_64-linux-gnu/libgcc_s.so.1 /lib/x86_64-linux-gnu/libgcc_s.so.1
 
-# Versión del paquete (la fija `cargo xtask dist` con --build-arg); los
-# builds manuales quedan etiquetados como dev.
+# Versión de la imagen (ARG opcional: pásala con --build-arg en builds
+# manuales); sin ella los builds quedan etiquetados como dev.
 ARG BOT_EDICION_VERSION=dev
 LABEL org.opencontainers.image.title="bot-edicion" \
       org.opencontainers.image.description="MCP para administrar servidores TeaSpeak como cliente (sin ServerQuery)" \
@@ -65,7 +66,7 @@ LABEL org.opencontainers.image.title="bot-edicion" \
 
 COPY --from=build /app/target/release/bot-edicion /bot-edicion
 
-# Estado del bot (D17/D18): el compose de entrega monta aquí ./data. La ENV
+# Estado del bot (D17/D18): el compose de producción (raíz) monta aquí ./.data/bot-edicion. La ENV
 # la resuelve data::data_dir(), así que serve/token/health la usan todos sin
 # flags extra.
 ENV BOT_EDICION_DATA_DIR=/data

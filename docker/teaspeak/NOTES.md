@@ -18,7 +18,7 @@ El SHA-256 se verifica en cada build (`sha256sum -c` en el Dockerfile).
 
 **Licencia:** software gratuito pero **cerrado**, sin redistribución permitida.
 Uso exclusivamente dev/local en este proyecto; **no** embarcar en la imagen de
-producción ni en el paquete `dist/` (la entrega no incluye este servicio).
+producción (la entrega no incluye este servicio).
 
 ## Decisiones y hallazgos de la puesta en marcha
 
@@ -74,8 +74,8 @@ producción ni en el paquete `dist/` (la entrega no incluye este servicio).
 ## Uso
 
 ```bash
-docker compose -f compose.dev.yaml build teaspeak
-docker compose -f compose.dev.yaml up -d teaspeak
+docker compose -f dev.compose.yml build teaspeak
+docker compose -f dev.compose.yml up -d teaspeak
 scripts/ts-token.sh
 # ... pruebas destructivas ...
 scripts/ts-reset.sh   # estado de fábrica + token nuevo

@@ -1,5 +1,7 @@
-# Build context = raíz del proyecto. Excluye generados, datos y secretos
+# Build context = raíz del proyecto. Excluye .git (el historial no debe
+# invalidar la capa `COPY . .` en cada commit), generados, datos y secretos
 # (.env de dev y deploy/.env de producción, 0.4.0).
+.git
 target/
 .cache/
 .data/

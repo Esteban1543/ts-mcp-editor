@@ -3,7 +3,6 @@
 //! que están disponibles en el contenedor dev, decisión D13).
 
 mod backup;
-mod dist;
 mod live;
 mod qa;
 mod vendor;
@@ -17,14 +16,9 @@ comandos:
            target/ .cache/ .data/ .backups/ dist/ data/ deploy/data/ y .env
            (decisión D19; data/ y deploy/data/ llevan master.key e
            identidades age del compose de entrega)
-  dist     HOST: construye la imagen de producción (docker build, Dockerfile
-           con vendor+release dentro) y arma el entregable D16 en
-           dist/bot-edicion-<versión>/: imagen .tar.gz, compose.yaml,
-           .env.example y SHA256SUMS. Requiere docker en el PATH (se compila
-           en dev con `cargo build --release -p xtask` y se ejecuta en el host)
    live    suites LIVE en serie (--test-threads=1): bed-conn, bed-core y
            bot-edicion; exige el fixture arriba
-           (docker compose -f compose.dev.yaml up -d teaspeak)
+           (docker compose -f dev.compose.yml up -d teaspeak)
   qa       puerta de calidad completa, en orden y parando en el primer fallo:
            fmt --check por paquete (nunca --all: vendor/), cargo check
            --workspace --all-targets, clippy -D warnings, cargo test --workspace
@@ -36,7 +30,6 @@ comandos:
 fn main() {
     let res = match std::env::args().nth(1).as_deref() {
         Some("backup") => backup::run(),
-        Some("dist") => dist::run(),
         Some("live") => live::run(),
         Some("qa") => qa::run(),
         Some("vendor") => vendor::run(),

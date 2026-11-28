@@ -1,0 +1,45 @@
+# Bot Edicion — PRODUCCIÓN.
+# Arranque/actualización desde la raíz:  docker compose up --build -d
+# (el alias doco-up del dueño es exactamente eso + `docker compose logs -f`).
+# El .env de producción es deploy/.env (plantilla: deploy/.env.example);
+# la key Bearer vive ahí y NUNCA se commitea (ver .gitignore).
+name: bot-edicion
+
+services:
+  bot-edicion:
+    # Se construye localmente (la imagen no se publica en ningún registry):
+    # actualizar = git pull + docker compose up --build -d. `docker compose
+    # pull` NO aplica.
+    image: bot-edicion:latest
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: bot-edicion
+    restart: unless-stopped
+    # Puerto FIJO en loopback del host: para exponerlo al exterior usa un
+    # reverse proxy en la misma máquina (y BOT_EDICION_TRUSTED_PROXIES).
+    # Si cambias el puerto: cámbialo aquí y en BOT_EDICION_PORT de deploy/.env.
+    ports:
+      - "127.0.0.1:8765:8765"
+    # Identidad cifrada + perfiles + auditoría: lo ÚNICO escribible.
+    volumes:
+      - ./.data/bot-edicion:/data
+    env_file:
+      - path: deploy/.env
+        required: true
+    command: ["serve"]
+    # El volumen .data/bot-edicion pertenece al usuario 1000 del host.
+    user: "1000:1000"
+    # Endurecimiento (igual que el compose de entrega original):
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    healthcheck:
+      test: ["CMD", "/bot-edicion", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

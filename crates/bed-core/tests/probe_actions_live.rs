@@ -4,7 +4,7 @@
 //! identidad desechable y limpieza garantizada, todo `[mcp-test]`.
 //!
 //! ```text
-//! docker compose -f compose.dev.yaml run --rm dev \
+//! docker compose -f dev.compose.yml run --rm dev \
 //!   cargo test -p bed-core --features live -- --test-threads=1 probe_actions_live
 //! ```
 //!
@@ -38,7 +38,7 @@ use bed_core::probe::actions::{self, ActionCtx, ProbeAction, ProbeOutcome, max_g
 use bed_core::probe::{Probe, ProbeManager, ProbeParams};
 use bed_core::resolve::{ChannelRef, resolve_channel};
 
-/// Dirección del fixture (servicio `teaspeak` de compose.dev.yaml).
+/// Dirección del fixture (servicio `teaspeak` de dev.compose.yml).
 const ADDRESS: &str = "teaspeak:9987";
 /// Env con la passphrase age (env_file del compose).
 const MASTER_KEY_ENV: &str = "BOT_EDICION_MASTER_KEY";

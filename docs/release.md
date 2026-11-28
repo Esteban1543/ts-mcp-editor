@@ -1,27 +1,31 @@
-# Release process (seller-facing)
+# Release process (owner-facing)
 
 How to cut a release of **Bot Edicion**: bump the version, run the full
-quality gates, build the deliverable package, verify it, and hand it off.
-Everything runs from the project folder; all dev commands go through the
-dev container (`DC="docker compose -f compose.dev.yaml"`), except
-`docker build/save` which run on the HOST (D13).
+quality gates, commit + tag + push, deploy production from the repo root,
+verify the HTTP endpoint, and back up. Everything runs from the project
+folder; all dev commands go through the dev container
+(`DC="docker compose -f dev.compose.yml"`). There is NO deliverable
+package anymore (the old xtask packaging command, image tarballs and
+buyer hand-off are gone): production is the root `compose.yaml` built in
+place with `docker compose up --build -d`; there is no registry.
 
 ## 0. Preconditions
 
 * Working tree backed up: `DC run --rm dev cargo xtask backup`
-  (excludes `target/ .cache/ .data/ .backups/ dist/ .env deploy/.env`
+  (excludes `target/ .cache/ .data/ .backups/ .env deploy/.env`
   automatically).
-* `.env` present (dev credentials) — never packaged, never committed.
-* `find . -user root` → empty. If not, fix ownership before packaging
-  (`sudo chown -R $(id -u):$(id -g) .`) so the release artifacts don't
-  carry root-owned files.
+* `.env` present (dev credentials) — never committed; `deploy/.env`
+  (production credentials) never committed either.
+* `find . -user root` → empty. If not, fix ownership before the image
+  build (`sudo chown -R $(id -u):$(id -g) .`) so the build context
+  doesn't carry root-owned files.
 
 ## 1. Bump the version
 
 Single source of truth: `version` in `[workspace.package]` of the root
 `Cargo.toml` (today `1.0.0`). All crates inherit it; `docker/Dockerfile`
-receives it as `BOT_EDICION_VERSION`; `cargo xtask dist` reads it and pins
-the image tag + package folder name (`dist/bot-edicion-<version>/`).
+receives it as `BOT_EDICION_VERSION` and the image stamps it into the
+binary — after deploy it must show up in `serverInfo` (§5).
 
 Conventions:
 
@@ -29,13 +33,13 @@ Conventions:
   MINOR = new tools/behaviors, MAJOR = breaking (new data layout, changed
   tool schemas).
 * Record the release under **Changelog** (bottom of this file) BEFORE
-  building the package: what changed, known issues, whether data/layout
-  migration is needed for the buyer.
+  tagging: what changed, known issues, whether data/layout migration is
+  needed.
 
 ## 2. Full quality gates (all must pass, in order)
 
 ```bash
-DC="docker compose -f compose.dev.yaml"
+DC="docker compose -f dev.compose.yml"
 
 # (a) static + unit/integration: fmt, check, clippy -D warnings, tests, cargo deny
 $DC run --rm dev cargo xtask qa
@@ -71,82 +75,70 @@ Notes:
   consumes nothing (no privilege key); probes appear on the server for
   seconds.
 
-## 3. Build the deliverable package
+## 3. Commit, tag and push
 
-`dist` needs docker, which the dev container does not have: compile the
-xtask binary in dev, run it on the HOST (the `target/` folder is shared
-through the `.` bind mount):
+The tag is the rollback point for production (§4):
 
 ```bash
-# in dev: build the host-side binary
-$DC run --rm dev cargo build --release -p xtask
-
-# on the HOST: build image + assemble dist/bot-edicion-<version>/
-./target/release/xtask dist
+git add -A
+git commit -m "release <version>"
+git tag v<version>
+git push && git push --tags
 ```
 
-What `dist` does (xtask/src/dist.rs):
+## 4. Deploy production
 
-1. `docker build -f docker/Dockerfile --build-arg
-   BOT_EDICION_VERSION=<version> -t bot-edicion:<version> .` (release
-   build inside multi-stage; first run takes minutes).
-2. Fresh `dist/bot-edicion-<version>/` (previous folder removed).
-3. `docker save | gzip -9` → `bot-edicion-<version>-image.tar.gz`.
-4. `deploy/compose.yaml` copied with `image: bot-edicion:<version>`
-   pinned; `deploy/.env.example` copied.
-5. `SHA256SUMS` over the three files.
-
-Acceptance for the image (D17): `linux/amd64`, ~<50 MB, runs as nonroot
-(65532), read-only root filesystem except `/data`, `cap_drop: ALL`,
-`no-new-privileges`, `init: true`, healthcheck (`bot-edicion health`).
-
-## 4. Verify the package
+From the repo root — exactly what the owner's `doco-up` alias runs, plus
+the log tail:
 
 ```bash
-cd dist/bot-edicion-<version>
-sha256sum -c SHA256SUMS          # all three OK
+docker compose up --build -d       # build the image from docker/Dockerfile + start
+docker compose ps                  # → (healthy)
+docker compose logs -f --tail 100  # follow the startup log
 ```
 
-Then smoke it in a clean folder (the 6.1 flow — buyer's first five
-minutes):
+No registry, so `docker compose pull` does not apply: the image is built
+locally every time. The compose (project `bot-edicion`) loads production
+settings from `deploy/.env` via `env_file` (0600, never committed),
+publishes the fixed port `127.0.0.1:8765` and keeps state in
+`./.data/bot-edicion` (user 1000:1000, read-only rootfs, `cap_drop: ALL`,
+`no-new-privileges`, `init`, healthcheck).
 
-```bash
-mkdir /tmp/bot-smoke && cp dist/bot-edicion-<version>/* /tmp/bot-smoke/ && cd /tmp/bot-smoke
-docker load -i bot-edicion-<version>-image.tar.gz
-cp .env.example .env             # fill BOT_EDICION_MASTER_KEY (throwaway)
-mkdir data && chown 65532:65532 data   # Linux Engine
-docker compose up -d
-docker compose ps                # → healthy
-# default: no auth (loopback-only). Optional: set BOT_EDICION_HTTP_TOKEN
-# in .env and send that Bearer from the client.
-# optional full test with the local fixture: enroll a throwaway profile
-# against teaspeak (published on 127.0.0.1:9987/udp for this) and call
-# connection_status through the MCP endpoint. Use a fresh privilege key.
-docker compose down -v
-```
+Later updates and rollbacks need no packaging:
 
-Clean up the smoke folder (it contains a throwaway token/identity). The
-real-server E2E of Fase 7 (`e2e_http` against the release image) is the
-deeper check; run it before the smoke if the release changes tools or
-serving.
+* update: `git pull && docker compose up --build -d`
+* roll back: `git checkout <tag> && docker compose up --build -d`
 
-## 5. Package hand-off
+Note: tags predating the root compose (e.g. `v1.0.0`) cannot use the
+rollback above — they are restored with the manual `docker run` of the
+loaded image (see `docs/troubleshooting.md`).
 
-`dist/` contains the runtime package. The complete hand-off to a buyer is:
+## 5. Verify the deployment
 
-| File | Source |
-|---|---|
-| `bot-edicion-<version>-image.tar.gz` | `dist/bot-edicion-<version>/` |
-| `compose.yaml`, `.env.example`, `SHA256SUMS` | `dist/bot-edicion-<version>/` |
-| `README.md` (EN/ES install guide) | `deploy/README.md` |
-| `docs/tools.md`, `docs/troubleshooting.md` | `docs/` |
-| `docs/security.md` (on request) | `docs/` |
+Production runs with `BOT_EDICION_HTTPS_ONLY=true`; loopback is a trusted
+proxy by default, so local curls must send the header themselves. Let
+`$TOKEN` be the `BOT_EDICION_HTTP_TOKEN` value from `deploy/.env` (never
+echo it into logs or tickets):
 
-`dist` copies only compose + .env.example + image — the documents must be
-attached by the delivery channel (email/ticket/download bundle). Quote the
-SHA-256 of the image tar.gz in the hand-off message so the buyer can verify
-their download. Never include: `.env`, `data/`, `.data/`, `.backups/`,
-dev fixtures, TeaSpeak binaries, or any real credential.
+1. **403** — the trusted-proxy header is missing; the key is not even
+   evaluated:
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/mcp   # → 403
+   ```
+2. **401** — the header is there but the key is missing or wrong:
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H 'X-Forwarded-Proto: https' http://127.0.0.1:8765/mcp       # → 401
+   ```
+3. **200** — header AND valid key:
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' \
+     -H "Authorization: Bearer $TOKEN" \
+     -H 'X-Forwarded-Proto: https' http://127.0.0.1:8765/mcp       # → 200
+   ```
+4. From the MCP client: `serverInfo` reports the NEW version and the tool
+   listing shows the **40 tools**.
 
 ## 6. Post-release
 
@@ -154,8 +146,8 @@ dev fixtures, TeaSpeak binaries, or any real credential.
 * `DC run --rm dev cargo xtask backup` (final backup; also keep an
   out-of-folder copy — D19's backup does not protect against deleting the
   folder itself).
-* `find . -user root` → empty; `git status` is not used in this project
-  (no git), the backup archive is the record.
+* `find . -user root` → empty; `git status` clean — the tag marks what is
+  deployed, the backup archive is the data record.
 
 ## Changelog
 

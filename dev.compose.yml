@@ -1,6 +1,9 @@
 # Entorno de desarrollo (plan D13/D14): nada se instala en el host salvo Docker;
 # todo lo generado queda dentro de la carpeta del proyecto.
-# Uso: docker compose -f compose.dev.yaml run --rm dev <cmd>
+# Nombre de proyecto explícito (`teaspeak-editor`) para no mezclarse con el
+# compose de producción de la raíz (proyecto `bot-edicion`).
+# Uso: docker compose -f dev.compose.yml run --rm dev <cmd>
+name: teaspeak-editor
 services:
   dev:
     build:
@@ -56,6 +59,9 @@ services:
   # Sin puertos al host: el contenedor dev lo alcanza como `bot-edicion:8765`
   # (lo usan los tests e2e_http de la FASE 7).
   bot-edicion:
+    # Nombre fijo pedido por el dueño; el DNS de la red compose sigue siendo
+    # `bot-edicion`.
+    container_name: teaspeak-editor-mcp
     build:
       context: .
       dockerfile: docker/Dockerfile

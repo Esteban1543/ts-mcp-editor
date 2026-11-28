@@ -8,7 +8,7 @@
 //! # host: fixture limpio + token NUEVO (el valor no se muestra aquí)
 //! scripts/ts-reset.sh
 //! # dev: la key pasa por -e; BOT_EDICION_MASTER_KEY llega por env_file (.env)
-//! docker compose -f compose.dev.yaml run --rm \
+//! docker compose -f dev.compose.yml run --rm \
 //!   -e BOT_EDICION_PRIVILEGE_KEY="<token>" dev \
 //!   cargo test -p bot-edicion --features live -- --test-threads=1
 //! ```

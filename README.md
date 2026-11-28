@@ -36,7 +36,7 @@ Workspace de Rust (edición 2024; toolchain fijada en `rust-toolchain.toml`):
 | `crates/bed-conn` | Conexión cliente UDP TS3/TeaSpeak sobre el fork de `tsclientlib` (hwid por sesión, antiflood propio, veredictos de error canónicos) |
 | `crates/bed-core` | Núcleo: modelos, catálogo de permisos, guards, snapshots/restore, auditoría |
 | `crates/bot-edicion` | Binario: las 40 tools MCP, servidor HTTP con auth Bearer y CLI (`enroll`, `serve`, `protect`, `token`, `health`, …) |
-| `xtask` | Tareas auxiliares: `qa`, `live`, `backup`, `dist`, `vendor` |
+| `xtask` | Tareas auxiliares: `qa`, `live`, `backup`, `vendor` |
 | `vendor/tsclientlib` | Fork con 10 parches sobre el upstream fijado (`vendor/VENDOR.lock`); qué es fuente y qué es generado en `vendor/README.md`, atribuciones y límites legales en `vendor/NOTICE` |
 
 ## Desarrollo
@@ -45,7 +45,7 @@ Todo el build/test corre dentro del contenedor dev (se recomienda Docker;
 nada se instala en el host):
 
 ```bash
-DC="docker compose -f compose.dev.yaml"
+DC="docker compose -f dev.compose.yml"
 
 $DC run --rm dev cargo xtask qa      # fmt, check, clippy -D warnings, tests, cargo deny
 $DC up -d teaspeak                   # fixture TeaSpeak local (teaspeak:9987, red compose)
@@ -59,11 +59,17 @@ documentado en [docs/release.md](docs/release.md).
 
 ## Despliegue
 
-La vía soportada es Docker con `deploy/compose.yaml` + `deploy/.env.example`
-(guía paso a paso en [deploy/README.md](deploy/README.md)):
+La vía soportada es Docker Compose con el `compose.yaml` de la RAÍZ del
+repo + `deploy/.env` (plantilla en `deploy/.env.example`; guía paso a paso
+en [deploy/README.md](deploy/README.md)). El compose define el proyecto
+`bot-edicion`, construye la imagen desde `docker/Dockerfile`, carga
+`deploy/.env` vía `env_file`, publica el puerto fijo `127.0.0.1:8765` y
+guarda el estado en `./.data/bot-edicion` (usuario 1000:1000, root
+filesystem read-only, `cap_drop: ALL`, `no-new-privileges`, `init` y
+healthcheck incluidos):
 
-1. Copia ambos ficheros a una carpeta nueva (`compose.yaml`, `.env`) y dale
-   permiso 600 al `.env`.
+1. Copia la plantilla y dale permiso 600: `cp deploy/.env.example
+   deploy/.env && chmod 600 deploy/.env`.
 2. Genera la key Bearer OBLIGATORIA del endpoint MCP y fíjala como
    `BOT_EDICION_HTTP_TOKEN`: `openssl rand -hex 32`. Sin una key válida
    (≥32 caracteres) el servicio **se niega a arrancar**.
@@ -71,12 +77,30 @@ La vía soportada es Docker con `deploy/compose.yaml` + `deploy/.env.example`
    reverse delante (nginx/Caddy/Cloudflare) terminando TLS y enviando
    `X-Forwarded-Proto: https`; acota los proxies de confianza con
    `BOT_EDICION_TRUSTED_PROXIES` (IPs/CIDRs). El bot nunca hace TLS.
-4. `docker compose up -d && docker compose ps` → debe acabar en `(healthy)`.
+4. Arranca y comprueba: `docker compose up --build -d && docker compose
+   ps` → debe acabar en `(healthy)`.
+
+Operación diaria (el alias `doco-up` del dueño es exactamente el paso 4
+más el tail de logs):
+
+```bash
+docker compose up --build -d        # arrancar / actualizar
+docker compose logs -f --tail 100   # seguir el log
+docker compose restart              # reiniciar
+docker compose down                 # parar (los datos siguen en ./.data/bot-edicion)
+```
+
+No hay registry ni imagen publicada: `docker compose pull` no aplica — la
+imagen se construye en local en cada arranque. Actualizar producción =
+`git pull && docker compose up --build -d`; volver atrás = `git checkout
+<tag> && docker compose up --build -d` (sólo tags posteriores al compose
+raíz; `v1.0.0` se restaura con el contenedor manual de
+[docs/troubleshooting.md](docs/troubleshooting.md)).
 
 ## Conexión desde una IA
 
-Endpoint MCP: `http://127.0.0.1:8765/mcp` (local; el puerto es
-`BOT_EDICION_PORT`) o tu URL pública HTTPS detrás del proxy. Cabecera
+Endpoint MCP: `http://127.0.0.1:8765/mcp` (local; el compose publica el
+puerto fijo `127.0.0.1:8765`) o tu URL pública HTTPS detrás del proxy. Cabecera
 SIEMPRE: `Authorization: Bearer <TU-KEY>` con la key de
 `BOT_EDICION_HTTP_TOKEN`.
 

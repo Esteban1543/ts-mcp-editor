@@ -5,7 +5,7 @@
 //! garantizada, todo `[mcp-test]`.
 //!
 //! ```text
-//! docker compose -f compose.dev.yaml run --rm dev \
+//! docker compose -f dev.compose.yml run --rm dev \
 //!   cargo test -p bed-core --features live -- --test-threads=1 probe_scenario_live
 //! ```
 //!
@@ -50,7 +50,7 @@ use bed_core::probe::scenario::{
 };
 use bed_core::probe::{ProbeManager, ProbeParams};
 
-/// Dirección del fixture (servicio `teaspeak` de compose.dev.yaml).
+/// Dirección del fixture (servicio `teaspeak` de dev.compose.yml).
 const ADDRESS: &str = "teaspeak:9987";
 /// Env con la passphrase age (env_file del compose).
 const MASTER_KEY_ENV: &str = "BOT_EDICION_MASTER_KEY";

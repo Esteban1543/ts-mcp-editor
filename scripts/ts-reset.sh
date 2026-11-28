@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPOSE=(docker compose -f "$ROOT/compose.dev.yaml")
+COMPOSE=(docker compose -f "$ROOT/dev.compose.yml")
 DATA_DIR="$ROOT/.data/teaspeak"
 
 # 1. Parar y eliminar el contenedor (los logs con el token viejo mueren con él).

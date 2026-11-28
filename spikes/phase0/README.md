@@ -21,7 +21,7 @@ Fase 1 (`bed-conn`) rehará esto con tests y arquitectura propias.
 Todo dentro del contenedor dev (D13):
 
 ```bash
-DC="docker compose -f compose.dev.yaml"
+DC="docker compose -f dev.compose.yml"
 $DC run --rm dev cargo run -p phase0-spike -- --mode ts3 --stay-secs 60
 $DC run --rm dev cargo run -p phase0-spike -- --mode teaspeak --stay-secs 60
 $DC run --rm dev cargo run -q -p phase0-spike -- --mode enroll   # tarea 0.3
@@ -94,7 +94,7 @@ fixture local consumiendo la privilege key por el protocolo de cliente
 `./.data/phase0/enrollment.json`:
 
 ```bash
-DC="docker compose -f compose.dev.yaml"
+DC="docker compose -f dev.compose.yml"
 $DC run --rm dev cargo run -q -p phase0-spike -- --mode enroll \
     [--address teaspeak:9987] [--identity ./.data/phase0/identity.txt] \
     [--token-file ./.data/teaspeak/admin_token.txt]
@@ -237,7 +237,7 @@ Verificación: `cargo xtask vendor` es idempotente con 0001–0007 y el spike
 identidad YA enrolada (0.3) y produce los artifacts reales del proyecto:
 
 ```bash
-DC="docker compose -f compose.dev.yaml"
+DC="docker compose -f dev.compose.yml"
 $DC run --rm dev cargo run -q -p phase0-spike -- --mode caps --client-mode teaspeak
 $DC run --rm dev cargo run -q -p phase0-spike -- --mode caps --client-mode ts3   # idem en modo TS3
 ```
@@ -349,7 +349,7 @@ parche 0006; el módulo `real` redacta su cinta cruda antes de imprimir
 o escribir cualquier artifact).
 
 ```bash
-DC="docker compose -f compose.dev.yaml"
+DC="docker compose -f dev.compose.yml"
 # 0.3R — CONSUME LA KEY (una sola vez, no hay reintento):
 $DC run --rm dev cargo run -q -p phase0-spike -- --mode real-enroll \
     2>./.data/phase0/real_enroll.err >./.data/phase0/real_enroll.out

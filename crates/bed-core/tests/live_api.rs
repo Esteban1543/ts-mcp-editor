@@ -1,5 +1,5 @@
 //! Tests EN VIVO de `LiveServerApi` (tarea 2.2) contra el fixture local
-//! (servicio `teaspeak` de compose.dev.yaml, TeaSpeak 1.5.6 en
+//! (servicio `teaspeak` de dev.compose.yml, TeaSpeak 1.5.6 en
 //! `teaspeak:9987`), con el perfil `local` ENROLADO como admin en
 //! `./.data/bot-edicion/` (identidad cifrada con age; la passphrase llega
 //! en `BOT_EDICION_MASTER_KEY` vía env_file del compose).
@@ -7,7 +7,7 @@
 //! Ejecutar DENTRO del contenedor dev, desde la raíz del proyecto:
 //!
 //! ```text
-//! docker compose -f compose.dev.yaml run --rm dev \
+//! docker compose -f dev.compose.yml run --rm dev \
 //!   cargo test -p bed-core --features live -- --test-threads=1
 //! ```
 //!
@@ -54,7 +54,7 @@ use bed_core::api::{ApiError, ServerApi};
 use bed_core::live::LiveServerApi;
 use bed_core::model::{ChannelProps, GroupKind, PermEntry, PermTarget, PermValue};
 
-/// Dirección del fixture (servicio `teaspeak` de compose.dev.yaml).
+/// Dirección del fixture (servicio `teaspeak` de dev.compose.yml).
 const ADDRESS: &str = "teaspeak:9987";
 /// Env con la passphrase age (env_file del compose).
 const MASTER_KEY_ENV: &str = "BOT_EDICION_MASTER_KEY";

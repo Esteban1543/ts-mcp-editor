@@ -1,6 +1,6 @@
 # Imagen de desarrollo "Bot Edicion" (plan tarea 0.0).
 # Todo el toolchain vive aquí; el código se monta en runtime (/work), jamás se copia a la imagen.
-# Uso: docker compose -f compose.dev.yaml run --rm dev <cmd>
+# Uso: docker compose -f dev.compose.yml run --rm dev <cmd>
 FROM rust:1.100.0-bookworm
 
 ARG CARGO_DENY_VERSION=0.22.1

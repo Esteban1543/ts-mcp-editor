@@ -125,7 +125,7 @@ when: `BOT_EDICION_HTTP_TOKEN` is missing/empty/shorter than 32 chars;
 a valid IP/CIDR. The error message (bilingual) names the offending env and
 suggests `openssl rand -hex 32` for the key.
 
-**Fix:** correct that variable in `.env` and `docker compose up -d` again.
+**Fix:** correct that variable in `deploy/.env` and `docker compose up -d` again.
 stdio (`serve --stdio`) is unaffected by all of these: it opens no port
 and does not require the key.
 
@@ -155,15 +155,15 @@ address/port:
 * `host.docker.internal` matters ONLY in a developer fixture setup where
   the TeaSpeak server runs in a container on the same Docker daemon — the
   buyer never needs it.
-* Linux (Engine): remember `mkdir data && chown 65532:65532 data` before
-  the first `up` (the container writes as uid 65532). Docker Desktop
+* Linux (Engine): remember `mkdir -p .data/bot-edicion && chown 1000:1000 .data/bot-edicion` before
+  the first `up` (the container writes as uid 1000). Docker Desktop
   creates the folder with your user automatically.
 * `restart: unless-stopped` survives host reboots in both setups; a
   manual `docker compose stop` is respected until you `up` again.
 
 ### 8. What lives in the data directory (backup / never share)
 
-Everything persistent lives in `./data`:
+Everything persistent lives in `./.data/bot-edicion`:
 
 | Path | What | Back up? | Share? |
 |---|---|---|---|
@@ -181,16 +181,30 @@ elsewhere) lets you restore the deployment on a new machine.
 
 ### 9. Upgrades
 
-Data persists in `./data` across upgrades:
+Data persists in `.data/bot-edicion` across upgrades:
 
-1. `docker load -i bot-edicion-<new-version>-image.tar.gz`
-2. Edit `compose.yaml`: `image: bot-edicion:<new-version>`.
-3. `docker compose up -d` (recreates the container; `./data` untouched).
-4. `docker compose ps` — wait for `(healthy)`.
+1. `git pull`
+2. `docker compose up --build -d` from the repo root (rebuilds the image
+   and recreates the container; the data volume untouched).
+3. `docker compose ps` — wait for `(healthy)`.
 
-Nothing else. Rollback = load the old image and set the old tag. If a new
+Nothing else — there is no registry, so `docker compose pull` does not
+apply. Rollback = `git checkout <tag>` (a tag from the root compose
+onward) from the root and `docker compose up --build -d` again. If a new
 version changes behavior, re-read the changelog shipped with it; your
 profiles, identity, snapshots and audit history are kept as-is.
+
+**Exception — `v1.0.0`:** that tag predates the root compose (it ships no
+`compose.yaml`), so the rollback above does not work for it. From the
+project root, restore the manual container with the locally loaded image
+`bot-edicion:1.0.0`:
+
+```bash
+docker rm -f bot-edicion
+docker run -d --name bot-edicion --restart unless-stopped \
+  --env-file deploy/.env -p 127.0.0.1:8765:8765 \
+  -v ./.data/bot-edicion:/data -u 1000:1000 bot-edicion:1.0.0 serve
+```
 
 ### 10. Wrong `Authorization` header in the client
 
@@ -293,10 +307,10 @@ Desde 0.4.0 el endpoint HTTP del MCP SIEMPRE exige la key Bearer:
 **Síntoma 1:** el cliente conecta pero cada petición recibe un `401` seco.
 
 **Solución:** comprueba que el cliente envía la cabecera con el MISMO
-valor de la env (se generó con `openssl rand -hex 32`; vive en `.env`, su
+valor de la env (se generó con `openssl rand -hex 32`; vive en `deploy/.env`, su
 valor no se imprime en ningún sitio). Una cabecera `Authorization` vieja
 de una configuración anterior hay que quitarla o actualizarla. Cambiar el
-valor en `.env` + `docker compose restart` lo rota con criterio (actualiza
+valor en `deploy/.env` + `docker compose restart` lo rota con criterio (actualiza
 después todos los clientes).
 
 **Síntoma 2 (modo sólo-HTTPS):** cada petición recibe un `403` seco cuyo
@@ -351,8 +365,8 @@ puerto del perfil:
 * `host.docker.internal` sólo importa en un entorno de desarrollo donde el
   servidor TeaSpeak corre en un contenedor del mismo daemon Docker — el
   comprador nunca lo necesita.
-* Linux (Engine): recuerda `mkdir data && chown 65532:65532 data` antes
-  del primer `up` (el contenedor escribe como uid 65532). Docker Desktop
+* Linux (Engine): recuerda `mkdir -p .data/bot-edicion && chown 1000:1000 .data/bot-edicion` antes
+  del primer `up` (el contenedor escribe como uid 1000). Docker Desktop
   crea la carpeta con tu usuario automáticamente.
 * `restart: unless-stopped` sobrevive a reinicios del host en ambos casos;
   un `docker compose stop` manual se respeta hasta que vuelvas a hacer
@@ -360,7 +374,7 @@ puerto del perfil:
 
 ### 8. Qué vive en el directorio de datos (backup / qué no compartir)
 
-Todo lo persistente vive en `./data`:
+Todo lo persistente vive en `./.data/bot-edicion`:
 
 | Ruta | Qué es | ¿Backup? | ¿Compartir? |
 |---|---|---|---|
@@ -378,17 +392,30 @@ otro sitio) permite restablecer el despliegue en una máquina nueva.
 
 ### 9. Actualizaciones
 
-Los datos persisten en `./data` entre actualizaciones:
+Los datos persisten en `.data/bot-edicion` entre actualizaciones:
 
-1. `docker load -i bot-edicion-<versión-nueva>-image.tar.gz`
-2. Edita `compose.yaml`: `image: bot-edicion:<versión-nueva>`.
-3. `docker compose up -d` (recrea el contenedor; `./data` intacto).
-4. `docker compose ps` — espera `(healthy)`.
+1. `git pull`
+2. `docker compose up --build -d` desde la raíz del repo (reconstruye la
+   imagen y recrea el contenedor; el volumen de datos intacto).
+3. `docker compose ps` — espera `(healthy)`.
 
-Nada más. Rollback = cargar la imagen vieja y fijar el tag viejo. Si la
-versión nueva cambia comportamiento, relee el changelog que la acompaña;
-tus perfiles, identidad, snapshots e histórico de auditoría se conservan
-tal cual.
+Nada más — no hay registry, así que `docker compose pull` no aplica.
+Rollback = `git checkout <tag>` (un tag posterior al compose raíz) desde
+la raíz y otra vez `docker compose up --build -d`. Si la versión nueva
+cambia comportamiento, relee el changelog que la acompaña; tus perfiles,
+identidad, snapshots e histórico de auditoría se conservan tal cual.
+
+**Excepción — `v1.0.0`:** ese tag es anterior al compose raíz (no trae
+`compose.yaml`), así que el rollback de arriba no le funciona. Desde la
+raíz del proyecto, restaura el contenedor manual con la imagen cargada
+en local `bot-edicion:1.0.0`:
+
+```bash
+docker rm -f bot-edicion
+docker run -d --name bot-edicion --restart unless-stopped \
+  --env-file deploy/.env -p 127.0.0.1:8765:8765 \
+  -v ./.data/bot-edicion:/data -u 1000:1000 bot-edicion:1.0.0 serve
+```
 
 ### 10. Cabecera `Authorization` errónea en el cliente
 

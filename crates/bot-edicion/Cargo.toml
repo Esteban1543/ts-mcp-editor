@@ -14,7 +14,7 @@ workspace = true
 default = []
 # Tests EN VIVO contra el fixture TeaSpeak local (tarea 1.6), con token FRESCO:
 #   host: scripts/ts-reset.sh
-#   dev:  docker compose -f compose.dev.yaml run --rm \
+#   dev:  docker compose -f dev.compose.yml run --rm \
 #           -e BOT_EDICION_PRIVILEGE_KEY="<token>" dev \
 #           cargo test -p bot-edicion --features live -- --test-threads=1
 live = []
