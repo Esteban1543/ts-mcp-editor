@@ -1,0 +1,4 @@
+# fixture: permfind · mode: ts3 · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+notifypermfind t=0 p=92 v=1 id1=9 id2=0|t=0 p=92 v=1 id1=10 id2=0|t=0 p=92 v=1 id1=11 id2=0
+error id=0 msg=ok return_code=55

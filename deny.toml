@@ -1,0 +1,42 @@
+# Configuración de cargo-deny para el Bot Edicion.
+# Verificación: cargo deny check licenses advisories bans
+
+[licenses]
+version = 2
+# Producto comercial: el copyleft está prohibido (ver plan, riesgos 12 y D22).
+# cargo-deny >= 0.22 eliminó la clave `deny`: con esta lista de permitidas cerrada,
+# cualquier licencia fuera de ella (GPL-2.0/3.0, LGPL-2.0/2.1/3.0, AGPL-3.0, etc.)
+# hace fallar el check con un mensaje claro.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+]
+# Avisar cuando una licencia permitida deja de usarse: momento de recortar la lista.
+unused-allowed-license = "warn"
+
+[advisories]
+version = 2
+# Los crates yanked se reportan pero no rompen el build (pueden ser re-publicaciones).
+yanked = "warn"
+# RUSTSEC-2026-0387: canal lateral de tiempo en crypto-bigint 0.5.5 (ECDSA/ECDH).
+# Llega vía p256 ← age (cifrado local de la identidad) y por el fork de tsclientlib
+# (ECDH del handshake). Sin versión 0.5.x corregida (elliptic-curve 0.13 fija ^0.5).
+# Aplicabilidad REAL baja: requiere medir con precisión el tiempo de ejecución local
+# de operaciones criptográficas del propio proceso (no expuesto a atacantes remotos
+# de forma práctica: el ECDH es con el servidor que administramos y el descifrado age
+# usa una passphrase local). Re-evaluar si aparece un parche (verificar con
+# `cargo deny check advisories` en cada release).
+ignore = [
+    { id = "RUSTSEC-2026-0387", reason = "timing side-channel in crypto-bigint 0.5.5; no patched 0.5.x exists; local-process applicability only (age identity decryption + ECDH with the administered server)" },
+]
+
+[bans]
+# Duplicar dependencias solo avisa; se revisa al añadir dependencias nuevas.
+multiple-versions = "warn"

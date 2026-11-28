@@ -1,0 +1,3 @@
+# Alias del plan: `cargo xtask <cmd>` (backup | vendor | …)
+[alias]
+xtask = "run -p xtask --"

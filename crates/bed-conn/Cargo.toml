@@ -1,0 +1,40 @@
+[package]
+name = "bed-conn"
+description = "Capa de conexión cliente TS3/TeaSpeak por UDP sobre el fork vendido de tsclientlib"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Tests de integración en vivo contra el fixture local (teaspeak:9987):
+#   cargo test -p bed-conn --features live -- --test-threads=1
+live = []
+
+# Dependencias completas de la FASE 1 (decisiones del plan; las tareas 1.1–1.4
+# rellenan los módulos ya declarados en src/lib.rs y NO editan este archivo).
+# Si una tarea necesita algo más, lo reporta al orquestador.
+[dependencies]
+# Fork vendido (D3): el modo TeaSpeak y la tolerancia viven en vendor/patches.
+tsclientlib = { path = "../../vendor/tsclientlib/tsclientlib", default-features = false }
+# OutCommand: envío de comandos crudos con return_code (patrón del spike 0.3/0.4).
+tsproto-packets = { path = "../../vendor/tsclientlib/utils/tsproto-packets" }
+futures = "0.3"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tracing = "0.1"
+thiserror = "2"
+# Secretos (tarea 1.4): identidad admin cifrada en /data (D18).
+age = "0.12"
+
+[dev-dependencies]
+proptest = "1"
+# Captura de logs para los tests de higiene (tarea 1.4): suscriptor fmt con
+# writer propio; solo lo usan los #[cfg(test)] de identity.rs y secrets.rs.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# Codifica la clave privada cruda (to_short) en los tests de higiene: el
+# Debug del tipo del fork la imprime en base64, distinto del export string.
+base64 = "0.22"

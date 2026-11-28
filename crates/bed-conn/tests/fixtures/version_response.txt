@@ -1,0 +1,4 @@
+# fixture: version_response · mode: teaspeak · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+version=1.5.6 build_count=0 build=1622030009 platform=Linux
+error id=0 msg=ok return_code=3

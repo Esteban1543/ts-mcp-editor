@@ -1,0 +1,4 @@
+# fixture: channelclientpermlist · mode: ts3 · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+notifychannelclientpermlist cid=6 cldbid=4 permsid=i_channel_needed_join_power permvalue=10 permnegated=0 permskip=0
+error id=0 msg=ok return_code=25

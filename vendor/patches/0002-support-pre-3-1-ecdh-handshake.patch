@@ -1,0 +1,300 @@
+# Support the pre-3.1 TS3 handshake (initivexpand, "old" protocol).
+#
+# TeaSpeak servers with experimental_31: 0 (the 1.5.6 default) accept the
+# Init0/1/2/3/4 packet exchange but answer clientinitiv with the OLD
+# `initivexpand` command (alpha, beta, omega) instead of `initivexpand2`:
+# no license proof, no root key, no clientek packet. Without this patch
+# tsclientlib fails with "Expected initivexpand2 but got Ok(\"initivexpand\")".
+#
+# The shared key is ECDH(client identity key, server omega) hashed with
+# SHA-1 (20-byte iv), and the per-packet key derivation hashes only the
+# first 26 bytes (pre-3.1) instead of 70 (3.1). Ported from the upstream
+# implementation before it was removed in the 2020 tsproto rework
+# (ReSpeak/tsclientlib@7ead0cac, MIT OR Apache-2.0).
+diff -ruN a/tsproto/src/algorithms.rs b/tsproto/src/algorithms.rs
+--- a/tsproto/src/algorithms.rs	2026-07-22 21:31:14.000000000 +0000
++++ b/tsproto/src/algorithms.rs	2026-11-25 21:14:08.276352184 +0000
+@@ -9,12 +9,26 @@
+ use quicklz::CompressionLevel;
+ use sha1::Sha1;
+ use sha2::{Digest, Sha256, Sha512};
+-use tsproto_types::crypto::{EccKeyPrivEd25519, EccKeyPubP256};
++use tsproto_types::crypto::{EccKeyPrivEd25519, EccKeyPrivP256, EccKeyPubP256};
+ 
+ use crate::connection::CachedKey;
+ use crate::{Error, Result};
+ use tsproto_packets::packets::*;
+ 
++/// The shared iv of a connection, used to derive the encryption key.
++///
++/// TeaSpeak compatibility: TeaSpeak servers with `experimental_31: 0` (the
++/// default) only speak the pre-3.1 protocol, which uses a SHA-1 based
++/// 20-byte iv derived from the client identity ECDH key. Upstream tsclientlib
++/// removed that protocol in 2020, this fork reintroduces it.
++#[derive(Clone, Debug)]
++pub enum SharedIv {
++	/// Pre-3.1 protocol, 20 bytes.
++	ProtocolOrig([u8; 20]),
++	/// Protocol introduced in TeamSpeak 3.1, 64 bytes.
++	Protocol31([u8; 64]),
++}
++
+ pub fn must_encrypt(t: PacketType) -> bool {
+ 	match t {
+ 		PacketType::Command | PacketType::CommandLow => true,
+@@ -113,7 +127,7 @@
+ }
+ 
+ fn create_key_nonce(
+-	p_type: PacketType, c_id: Option<u16>, p_id: u16, generation_id: u32, iv: &[u8; 64],
++	p_type: PacketType, c_id: Option<u16>, p_id: u16, generation_id: u32, iv: &SharedIv,
+ 	cache: &mut [[CachedKey; 2]; 8],
+ ) -> (GenericArray<u8, U16>, GenericArray<u8, U16>) {
+ 	// Check if this generation is cached
+@@ -128,9 +142,20 @@
+ 		}
+ 		temp[1] = p_type.to_u8().unwrap();
+ 		(&mut temp[2..6]).write_be(generation_id).unwrap();
+-		temp[6..].copy_from_slice(iv);
++		// TeaSpeak compatibility: the pre-3.1 protocol hashes only the first
++		// 20 iv bytes (see `SharedIv::ProtocolOrig`).
++		let len = match iv {
++			SharedIv::ProtocolOrig(data) => {
++				temp[6..26].copy_from_slice(data);
++				26
++			}
++			SharedIv::Protocol31(data) => {
++				temp[6..].copy_from_slice(data);
++				70
++			}
++		};
+ 
+-		let keynonce = Sha256::digest(&temp[..]);
++		let keynonce = Sha256::digest(&temp[..len]);
+ 		let keynonce = keynonce.as_slice();
+ 		cache.generation_id = generation_id;
+ 		cache.key.copy_from_slice(&keynonce[..16]);
+@@ -162,7 +187,7 @@
+ }
+ 
+ pub fn encrypt(
+-	packet: &mut OutPacket, generation_id: u32, iv: &[u8; 64], cache: &mut [[CachedKey; 2]; 8],
++	packet: &mut OutPacket, generation_id: u32, iv: &SharedIv, cache: &mut [[CachedKey; 2]; 8],
+ ) -> Result<()> {
+ 	let header = packet.header();
+ 	let (key, nonce) = create_key_nonce(
+@@ -199,7 +224,7 @@
+ }
+ 
+ pub fn decrypt(
+-	packet: &InPacket, generation_id: u32, iv: &[u8; 64], cache: &mut [[CachedKey; 2]; 8],
++	packet: &InPacket, generation_id: u32, iv: &SharedIv, cache: &mut [[CachedKey; 2]; 8],
+ ) -> Result<Vec<u8>> {
+ 	let header = packet.header();
+ 	let (key, nonce) = create_key_nonce(
+@@ -233,6 +258,30 @@
+ 		shared_iv[i + 10] ^= beta[i];
+ 	}
+ 	let mut shared_mac = [0; 8];
++	shared_mac.copy_from_slice(&Sha1::digest(shared_iv).as_slice()[..8]);
++	(shared_iv, shared_mac)
++}
++
++/// Compute the shared iv and mac of the pre-3.1 protocol.
++///
++/// TeaSpeak compatibility: servers with `experimental_31: 0` answer
++/// `clientinitiv` with an `initivexpand` command (alpha, beta, omega) instead
++/// of `initivexpand2`. The shared secret is the ECDH between the client
++/// *identity* key (the `omega` sent in `clientinitiv`) and the server `omega`,
++/// hashed with SHA-1 instead of SHA-512.
++pub fn compute_iv_mac_orig(
++	alpha: &[u8; 10], beta: &[u8; 10], our_key: &EccKeyPrivP256, other_key: &EccKeyPubP256,
++) -> ([u8; 20], [u8; 8]) {
++	let shared_secret = our_key.clone().create_shared_secret(other_key.clone());
++	let mut shared_iv = [0; 20];
++	shared_iv.copy_from_slice(Sha1::digest(shared_secret.raw_secret_bytes()).as_slice());
++	for i in 0..10 {
++		shared_iv[i] ^= alpha[i];
++	}
++	for i in 0..10 {
++		shared_iv[i + 10] ^= beta[i];
++	}
++	let mut shared_mac = [0; 8];
+ 	shared_mac.copy_from_slice(&Sha1::digest(shared_iv).as_slice()[..8]);
+ 	(shared_iv, shared_mac)
+ }
+diff -ruN a/tsproto/src/client.rs b/tsproto/src/client.rs
+--- a/tsproto/src/client.rs	2026-07-22 21:31:14.000000000 +0000
++++ b/tsproto/src/client.rs	2026-11-25 21:15:03.726642752 +0000
+@@ -22,7 +22,7 @@
+ use tsproto_packets::packets::*;
+ use tsproto_types::crypto::{EccKeyPrivEd25519, EccKeyPrivP256, EccKeyPubEd25519, EccKeyPubP256};
+ 
+-use crate::algorithms as algs;
++use crate::algorithms::{self as algs, SharedIv};
+ use crate::connection::{ConnectedParams, Connection, Socket, StreamItem};
+ use crate::license::Licenses;
+ use crate::resend::{PacketId, ResenderState};
+@@ -44,6 +44,10 @@
+ 	InvalidClientId(Vec<u8>, #[source] tsproto_packets::Error),
+ 	#[error("Invalid packet: initivexpand2 command has wrong arguments")]
+ 	InvalidInitivexpand2,
++	#[error("Invalid packet: initivexpand command has wrong arguments")]
++	InvalidInitivexpand,
++	#[error("Invalid packet: Incorrect beta length in initivexpand {0} != 10")]
++	InvalidBetaLengthOrig(usize),
+ 	#[error("Invalid packet: Cannot parse omega as key: {0}")]
+ 	InvalidOmegaKey(#[source] tsproto_types::crypto::Error),
+ 	#[error("Invalid packet: Cannot parse omega as string: {0}")]
+@@ -357,7 +361,7 @@
+ 			let command = self.get_command().await?;
+ 
+ 			let (name, args) = CommandParser::new(command.data().packet().content());
+-			if name != b"initivexpand2" {
++			if name != b"initivexpand2" && name != b"initivexpand" {
+ 				return Err(Error::UnexpectedPacket(
+ 					"initivexpand2",
+ 					format!("{:?}", str::from_utf8(name)),
+@@ -406,6 +410,15 @@
+ 							)
+ 						}
+ 						b"ot" => ot = arg.value().get_raw() == b"1",
++						b"alpha" => {
++							// Only in `initivexpand`: the server echoes our alpha.
++							let data = BASE64_STANDARD
++								.decode(arg.value().get())
++								.map_err(|e| Error::InvalidBase64Arg("alpha", e))?;
++							if data != alpha {
++								return Err(Error::InvalidInitivexpand);
++							}
++						}
+ 						b"root" => {
+ 							let data = BASE64_STANDARD
+ 								.decode(arg.value().get())
+@@ -422,6 +435,30 @@
+ 				}
+ 			}
+ 
++			if name == b"initivexpand" {
++				// TeaSpeak compatibility (also pre-3.1 TeamSpeak servers):
++				// the server answers `clientinitiv` with `initivexpand`
++				// (alpha, beta, omega). The shared key is the ECDH between
++				// our identity key and the server omega; no license proof,
++				// no root key and no `clientek` packet.
++				if beta_vec.is_none() || server_key.is_none() {
++					return Err(Error::InvalidInitivexpand);
++				}
++				let beta_vec = beta_vec.unwrap();
++				let server_key = server_key.unwrap();
++				if beta_vec.len() != 10 {
++					return Err(Error::InvalidBetaLengthOrig(beta_vec.len()));
++				}
++				let mut beta = [0; 10];
++				beta.copy_from_slice(&beta_vec);
++
++				let (iv, mac) =
++					algs::compute_iv_mac_orig(&alpha, &beta, &self.private_key, &server_key);
++				self.con.params =
++					Some(ConnectedParams::new(server_key, SharedIv::ProtocolOrig(iv), mac));
++				// No clientek packet in the pre-3.1 protocol.
++				clientek_id = None;
++			} else {
+ 			if !ot {
+ 				return Err(Error::OutdatedServer);
+ 			}
+@@ -453,7 +490,8 @@
+ 			let ek = EccKeyPrivEd25519::create();
+ 
+ 			let (iv, mac) = algs::compute_iv_mac(&alpha, &beta, &ek, &server_ek);
+-			self.con.params = Some(ConnectedParams::new(server_key, iv, mac));
++			self.con.params =
++				Some(ConnectedParams::new(server_key, SharedIv::Protocol31(iv), mac));
+ 
+ 			// Send clientek
+ 			let ek_pub = ek.to_pub();
+@@ -471,9 +509,12 @@
+ 				OutCommand::new(Direction::C2S, Flags::empty(), PacketType::Command, "clientek");
+ 			cmd.write_arg("ek", &ek_s);
+ 			cmd.write_arg("proof", &proof_s);
+-			clientek_id = self.send_packet(cmd.into_packet())?;
++			clientek_id = Some(self.send_packet(cmd.into_packet())?);
++			}
++		}
++		if let Some(clientek_id) = clientek_id {
++			self.wait_for_ack(clientek_id).await?;
+ 		}
+-		self.wait_for_ack(clientek_id).await?;
+ 
+ 		Ok(())
+ 	}
+@@ -943,7 +984,8 @@
+ 				PartialPacketId { generation_id: 0, packet_id: 1 };
+ 
+ 			// Set params
+-			let mut params = ConnectedParams::new(other_key, [0; 64], [0x42; 8]);
++			let mut params =
++				ConnectedParams::new(other_key, SharedIv::Protocol31([0; 64]), [0x42; 8]);
+ 			params.c_id = 1;
+ 			con.params = Some(params);
+ 		}
+diff -ruN a/tsproto/src/connection.rs b/tsproto/src/connection.rs
+--- a/tsproto/src/connection.rs	2026-07-22 21:31:14.000000000 +0000
++++ b/tsproto/src/connection.rs	2026-11-25 21:14:08.277872973 +0000
+@@ -15,6 +15,7 @@
+ use tsproto_packets::packets::*;
+ use tsproto_types::crypto::EccKeyPubP256;
+ 
++use crate::algorithms::SharedIv;
+ use crate::packet_codec::PacketCodec;
+ use crate::resend::{PacketId, PartialPacketId, Resender, ResenderState};
+ use crate::{Error, MAX_UDP_PACKET_LENGTH, Result, UDP_SINK_CAPACITY};
+@@ -48,7 +49,7 @@
+ 	/// The public key of the other side.
+ 	pub public_key: EccKeyPubP256,
+ 	/// The iv used to encrypt and decrypt packets.
+-	pub shared_iv: [u8; 64],
++	pub shared_iv: SharedIv,
+ 	/// The mac used for unencrypted packets.
+ 	pub shared_mac: [u8; 8],
+ 	/// Cached key and nonce per packet type and for server to client (without
+@@ -136,7 +137,7 @@
+ 
+ impl ConnectedParams {
+ 	/// Fills the parameters for a connection with their default state.
+-	pub fn new(public_key: EccKeyPubP256, shared_iv: [u8; 64], shared_mac: [u8; 8]) -> Self {
++	pub fn new(public_key: EccKeyPubP256, shared_iv: SharedIv, shared_mac: [u8; 8]) -> Self {
+ 		Self {
+ 			c_id: 0,
+ 			voice_encryption: true,
+diff -ruN a/tsproto/src/packet_codec.rs b/tsproto/src/packet_codec.rs
+--- a/tsproto/src/packet_codec.rs	2026-07-22 21:31:14.000000000 +0000
++++ b/tsproto/src/packet_codec.rs	2026-11-25 21:14:08.279313795 +0000
+@@ -147,16 +147,24 @@
+ 
+ 						let item = match InCommandBuf::try_new(dir, c) {
+ 							Ok(c) => {
+-								// initivexpand2 is the ack for the last init packet
++								// initivexpand2 and initivexpand are the ack for the
++								// last init packet
+ 								if con.is_client
+-									&& c.data().packet().content().starts_with(b"initivexpand2 ")
++									&& c.data().packet().content().starts_with(b"initivexpand")
+ 								{
+ 									Resender::ack_packet(con, cx, PacketType::Init, 4);
+ 								} else if con.is_client
+ 									&& c.data().packet().content().starts_with(b"initserver ")
+ 								{
+-									// initserver acks clientinit
+-									Resender::ack_packet(con, cx, PacketType::Command, 2);
++									// initserver acks the clientinit. In the pre-3.1 protocol
++									// (TeaSpeak default, experimental_31: 0) the clientinit is
++									// the first command, in 3.1 the clientek takes that id.
++									let clientinit_id =
++										match con.params.as_ref().map(|p| &p.shared_iv) {
++											Some(algs::SharedIv::ProtocolOrig(_)) => 1,
++											_ => 2,
++										};
++									Resender::ack_packet(con, cx, PacketType::Command, clientinit_id);
+ 								} else if !con.is_client
+ 									&& c.data().packet().content().starts_with(b"clientek ")
+ 								{

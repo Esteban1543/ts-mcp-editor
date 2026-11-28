@@ -1,0 +1,14 @@
+{
+  "perms": [
+    "i_group_modify_power",
+    "i_group_member_add_power",
+    "i_group_member_remove_power",
+    "i_permission_modify_power",
+    "b_permission_modify_power_ignore",
+    "i_client_permission_modify_power",
+    "i_channel_modify_power",
+    "b_client_ignore_antiflood",
+    "b_virtualserver_modify_*"
+  ],
+  "note": "G3: critical permissions — on the editor's server groups they may only be RAISED or ADDED, never lowered or removed. / G3: permisos criticos — en los grupos del EDITOR solo se pueden subir o anadir, nunca bajar ni quitar. A trailing '*' is a prefix wildcard (only at the end of the pattern; names are normalized, U+0332 stripped, before matching)."
+}

@@ -1,0 +1,51 @@
+# Plantilla «Social» incluida con el Bot Edicion (plan 3.7).
+# Un servidor de charla: sala general y sala tranquila con códec OpusVoice,
+# y una sala de música con códec OpusMusic y permisos de music-bot. Los
+# permisos `b_client_music_*` / `i_client_music_*` son EXCLUSIVOS de
+# TeaSpeak (no existen en TeamSpeak 3): esta plantilla los ejercita a
+# propósito.
+#
+# En modo exact el canal por defecto del servidor y su subtree SIEMPRE
+# sobreviven (regla G1). El schema completo está documentado en
+# `template_apply` y en crates/bed-core/src/templates.rs.
+
+[template]
+name = "Social & music"
+description_en = "Talk layout with a general and a quiet room (OpusVoice) plus a music room (OpusMusic) carrying TeaSpeak-exclusive music-bot permissions."
+description_es = "Estructura de charla con sala general y sala tranquila (OpusVoice) más una sala de música (OpusMusic) con permisos de music-bot exclusivos de TeaSpeak."
+
+# ---- Canales ---------------------------------------------------------------
+
+[[channel]]
+path = "Charla"
+topic = "Bienvenido — charla general y tranquila"
+permanent = true
+
+[[channel]]
+path = "Charla/Charla general"
+topic = "Habla con todo el mundo"
+codec = "OpusVoice"
+permanent = true
+
+[[channel]]
+path = "Charla/Charla tranquila"
+topic = "Un poco más de silencio"
+codec = "OpusVoice"
+permanent = true
+
+# Sala de música: códec de música + permisos de bot de música (exclusivos
+# TeaSpeak). Los `i_client_music_needed_*` fijan el poder mínimo para que un
+# bot toque aquí; súbelos si quieres reservarla a tu grupo de bots.
+[[channel]]
+path = "Musica"
+topic = "Radio y bots de música"
+codec = "OpusMusic"
+permanent = true
+perms = { b_client_music_create_temporary = 1, i_client_music_needed_play_power = 5 }
+
+# ---- Miembros (intención; se resuelven al planificar) ----------------------
+# Ejemplo (descomenta y ajusta el nickname real):
+#
+# [[member]]
+# group = "DJ"
+# nickname = "Alicia"

@@ -1,0 +1,4 @@
+# Debe coincidir exactamente con la imagen dev (docker/dev.Dockerfile: rust:1.100.0-bookworm)
+# para que rustup nunca descargue nada.
+[toolchain]
+channel = "1.100.0"

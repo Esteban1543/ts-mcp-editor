@@ -1,0 +1,38 @@
+[package]
+name = "bed-core"
+description = "Dominio del Bot Edicion: ServerApi, FakeServer, catálogo, guards, snapshot/plan, probes"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Tests de integración en vivo contra el fixture local (perfil `local`):
+#   cargo test -p bed-core --features live -- --test-threads=1
+live = []
+
+# Dependencias completas de la FASE 2 (cableado del orquestador; las tareas
+# rellenan los módulos ya declarados y NO editan este archivo; si falta algo,
+# lo reportan al orquestador).
+[dependencies]
+bed-conn = { path = "../bed-conn" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tracing = "0.1"
+# FASE 3/5: ServerApi necesita futuros Send y dyn-compatible (handlers del
+# servidor MCP usan tokio::spawn). async-trait es la solución estándar.
+async-trait = "0.1"
+# FASE 3: plantillas (TOML, en lugar de YAML: serde_yaml está sin
+# mantenimiento y saltaría en cargo-deny advisories) y el hash de los
+# planes multi-paso (SHA-256, planner).
+sha2 = "0.10"
+toml = "0.8"
+
+[dev-dependencies]
+insta = "1"

@@ -1,0 +1,3369 @@
+{
+  "schema_version": 1,
+  "source": "Generado desde data/live/permissionlist_1.5.6_teaspeak.json (permissionlist en vivo de TeaSpeak 1.5.6, modo teaspeak; las desc_en son las descripciones del servidor, recortadas) y vendor/tsclientlib/utils/tsproto-structs/declarations/Permissions.csv (nombres base TS3, MIT OR Apache-2.0; teaspeak_only = nombre normalizado ausente en ese CSV, que es una lista TS3 parcial: sobre-aproxima los exclusivos de TeaSpeak). Los ids son los del permissionlist 1.5.6 y CAMBIAN entre versiones (p. ej. b_group_is_permanent 162->167); en ejecucion manda el id en vivo (D6). Nombres normalizados sin U+0332 (la grafia que el modo ts3 inserta en 43 nombres). Etiquetas de categoria escritas para este proyecto inspeccionando cada rango (NO copiadas de TeaWeb, D22). desc_es escritas para este proyecto.",
+  "generated_at": "2026-11-26",
+  "glossary": {
+    "en": "Names starting with b_ are boolean permissions (0/1); names starting with i_ are integers (powers or limits). A value can be negated (it subtracts the grant) and can set skip (the channel-group skip flag). Powers follow the TS3 model: the acting side's i_*_power must exceed the target side's i_*_needed_*_power, so a 'needed' value is the threshold the other side requires. Modifying a permission itself needs i_needed_modify_power_X or b_permission_modify_power_ignore. Targets (PermTarget): 1 server group, 2 client, 3 channel, 4 channel group, 5 client in channel.",
+    "es": "Los nombres que empiezan por b_ son permisos booleanos (0/1); los i_ son enteros (poderes o limites). Un valor puede estar negado (resta la concesion) y puede activar skip (el flag de salto del grupo de canal). Los poderes siguen el modelo TS3: el i_*_power de quien actua debe superar el i_*_needed_*_power del otro lado, asi que un valor 'necesario' es el umbral que exige la otra parte. Modificar un permiso requiere i_needed_modify_power_X o b_permission_modify_power_ignore. Destinos (PermTarget): 1 grupo de servidor, 2 cliente, 3 canal, 4 grupo de canal, 5 cliente en canal."
+  },
+  "categories": [
+    {
+      "id_end": 0,
+      "label_en": "Empty",
+      "label_es": "Vacía"
+    },
+    {
+      "id_end": 7,
+      "label_en": "Server instance info",
+      "label_es": "Información de la instancia"
+    },
+    {
+      "id_end": 13,
+      "label_en": "Virtual server lifecycle",
+      "label_es": "Ciclo de vida de servidores virtuales"
+    },
+    {
+      "id_end": 18,
+      "label_en": "Instance administration",
+      "label_es": "Administración de la instancia"
+    },
+    {
+      "id_end": 21,
+      "label_en": "Instance settings",
+      "label_es": "Ajustes de la instancia"
+    },
+    {
+      "id_end": 33,
+      "label_en": "Virtual server viewing",
+      "label_es": "Consulta de servidores virtuales"
+    },
+    {
+      "id_end": 48,
+      "label_en": "Virtual server management",
+      "label_es": "Gestión de servidores virtuales"
+    },
+    {
+      "id_end": 81,
+      "label_en": "Virtual server settings",
+      "label_es": "Configuración del servidor virtual"
+    },
+    {
+      "id_end": 86,
+      "label_en": "Channel permission framework",
+      "label_es": "Marco de permisos de canales"
+    },
+    {
+      "id_end": 88,
+      "label_en": "Channel info",
+      "label_es": "Información de canales"
+    },
+    {
+      "id_end": 111,
+      "label_en": "Channel creation",
+      "label_es": "Creación de canales"
+    },
+    {
+      "id_end": 132,
+      "label_en": "Channel editing",
+      "label_es": "Edición de canales"
+    },
+    {
+      "id_end": 139,
+      "label_en": "Channel deletion",
+      "label_es": "Eliminación de canales"
+    },
+    {
+      "id_end": 156,
+      "label_en": "Channel access",
+      "label_es": "Acceso a canales"
+    },
+    {
+      "id_end": 166,
+      "label_en": "Global objects (icons, playlists, groups)",
+      "label_es": "Objetos globales (iconos, playlists, grupos)"
+    },
+    {
+      "id_end": 172,
+      "label_en": "Group listing",
+      "label_es": "Listado de grupos"
+    },
+    {
+      "id_end": 174,
+      "label_en": "Group creation",
+      "label_es": "Creación de grupos"
+    },
+    {
+      "id_end": 198,
+      "label_en": "Group and permission powers",
+      "label_es": "Poderes sobre grupos y permisos"
+    },
+    {
+      "id_end": 200,
+      "label_en": "Group deletion",
+      "label_es": "Eliminación de grupos"
+    },
+    {
+      "id_end": 261,
+      "label_en": "Client limits, music bots and playlists",
+      "label_es": "Límites de cliente, music bots y playlists"
+    },
+    {
+      "id_end": 274,
+      "label_en": "Client info",
+      "label_es": "Información de clientes"
+    },
+    {
+      "id_end": 302,
+      "label_en": "Client moderation",
+      "label_es": "Moderación de clientes"
+    },
+    {
+      "id_end": 316,
+      "label_en": "Client messaging and talking",
+      "label_es": "Mensajería y habla de clientes"
+    },
+    {
+      "id_end": 341,
+      "label_en": "Video, client editing and query accounts",
+      "label_es": "Vídeo, edición de clientes y cuentas query"
+    },
+    {
+      "id_end": 359,
+      "label_en": "File transfer",
+      "label_es": "Transferencia de archivos"
+    }
+  ],
+  "permissions": [
+    {
+      "name": "b_serverinstance_binding_list",
+      "id": 5,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "List active IP bindings on multi-homed machines",
+      "desc_es": "Ver las IPs activas de la instancia (bindings)"
+    },
+    {
+      "name": "b_serverinstance_help_view",
+      "id": 1,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve information about ServerQuery commands",
+      "desc_es": "Ver la ayuda de los comandos de ServerQuery"
+    },
+    {
+      "name": "b_serverinstance_info_view",
+      "id": 3,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve global server information",
+      "desc_es": "Ver la información global de la instancia"
+    },
+    {
+      "name": "b_serverinstance_permission_find",
+      "id": 7,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "Search permission assignments by name or ID",
+      "desc_es": "Buscar asignaciones de permisos por nombre o id"
+    },
+    {
+      "name": "b_serverinstance_permission_list",
+      "id": 6,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "List permissions available available on the server instance",
+      "desc_es": "Listar los permisos disponibles en la instancia"
+    },
+    {
+      "name": "b_serverinstance_version_view",
+      "id": 2,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve global server version (including platform and build number)",
+      "desc_es": "Ver la versión global del servidor (plataforma y build)"
+    },
+    {
+      "name": "b_serverinstance_virtualserver_list",
+      "id": 4,
+      "kind": "bool",
+      "category_id_end": 7,
+      "teaspeak_only": false,
+      "desc_en": "List virtual servers stored in the sql",
+      "desc_es": "Listar los servidores virtuales almacenados"
+    },
+    {
+      "name": "b_virtualserver_change_machine_id",
+      "id": 12,
+      "kind": "bool",
+      "category_id_end": 13,
+      "teaspeak_only": false,
+      "desc_en": "Change a virtual servers machine ID",
+      "desc_es": "Cambiar el id de máquina de un servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_change_template",
+      "id": 13,
+      "kind": "bool",
+      "category_id_end": 13,
+      "teaspeak_only": false,
+      "desc_en": "Edit virtual server default template values",
+      "desc_es": "Editar los valores de plantilla por defecto"
+    },
+    {
+      "name": "b_virtualserver_create",
+      "id": 8,
+      "kind": "bool",
+      "category_id_end": 13,
+      "teaspeak_only": false,
+      "desc_en": "Create virtual servers",
+      "desc_es": "Crear servidores virtuales"
+    },
+    {
+      "name": "b_virtualserver_delete",
+      "id": 9,
+      "kind": "bool",
+      "category_id_end": 13,
+      "teaspeak_only": false,
+      "desc_en": "Delete virtual servers",
+      "desc_es": "Borrar servidores virtuales"
+    },
+    {
+      "name": "b_virtualserver_start_any",
+      "id": 10,
+      "kind": "bool",
+      "category_id_end": 13,
+      "teaspeak_only": false,
+      "desc_en": "Start any virtual server in the server instance",
+      "desc_es": "Arrancar cualquier servidor virtual de la instancia"
+    },
+    {
+      "name": "b_virtualserver_stop_any",
+      "id": 11,
+      "kind": "bool",
+      "category_id_end": 13,
+      "teaspeak_only": false,
+      "desc_en": "Stop any virtual server in the server instance",
+      "desc_es": "Parar cualquier servidor virtual de la instancia"
+    },
+    {
+      "name": "b_serverinstance_log_add",
+      "id": 17,
+      "kind": "bool",
+      "category_id_end": 18,
+      "teaspeak_only": false,
+      "desc_en": "Write to global server log",
+      "desc_es": "Escribir entradas en el log global del servidor"
+    },
+    {
+      "name": "b_serverinstance_log_view",
+      "id": 16,
+      "kind": "bool",
+      "category_id_end": 18,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve global server log",
+      "desc_es": "Ver el log global del servidor"
+    },
+    {
+      "name": "b_serverinstance_stop",
+      "id": 18,
+      "kind": "bool",
+      "category_id_end": 18,
+      "teaspeak_only": false,
+      "desc_en": "Shutdown the server process",
+      "desc_es": "Apagar el proceso del servidor"
+    },
+    {
+      "name": "b_serverinstance_textmessage_send",
+      "id": 15,
+      "kind": "bool",
+      "category_id_end": 18,
+      "teaspeak_only": false,
+      "desc_en": "Send text messages to all virtual servers at once",
+      "desc_es": "Enviar mensajes de texto a todos los servidores virtuales a la vez"
+    },
+    {
+      "name": "b_serverquery_login",
+      "id": 14,
+      "kind": "bool",
+      "category_id_end": 18,
+      "teaspeak_only": false,
+      "desc_en": "Login to ServerQuery",
+      "desc_es": "Iniciar sesión en ServerQuery"
+    },
+    {
+      "name": "b_serverinstance_modify_querygroup",
+      "id": 20,
+      "kind": "bool",
+      "category_id_end": 21,
+      "teaspeak_only": false,
+      "desc_en": "Edit global ServerQuery groups",
+      "desc_es": "Modificar los grupos por defecto de ServerQuery"
+    },
+    {
+      "name": "b_serverinstance_modify_settings",
+      "id": 19,
+      "kind": "bool",
+      "category_id_end": 21,
+      "teaspeak_only": false,
+      "desc_en": "Edit global settings",
+      "desc_es": "Modificar ajustes globales de la instancia"
+    },
+    {
+      "name": "b_serverinstance_modify_templates",
+      "id": 21,
+      "kind": "bool",
+      "category_id_end": 21,
+      "teaspeak_only": false,
+      "desc_en": "Edit global template groups",
+      "desc_es": "Modificar las plantillas por defecto de la instancia"
+    },
+    {
+      "name": "b_virtualserver_channel_list",
+      "id": 25,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "List channels on a virtual server",
+      "desc_es": "Listar los canales del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_channel_search",
+      "id": 26,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Search for channels on a virtual server",
+      "desc_es": "Buscar canales por nombre"
+    },
+    {
+      "name": "b_virtualserver_client_dbinfo",
+      "id": 31,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve client information",
+      "desc_es": "Ver la información de base de datos de un cliente"
+    },
+    {
+      "name": "b_virtualserver_client_dblist",
+      "id": 29,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "List client identities known by the virtual server",
+      "desc_es": "Listar los clientes de la base de datos"
+    },
+    {
+      "name": "b_virtualserver_client_dbsearch",
+      "id": 30,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Search for client identities known by the virtual server",
+      "desc_es": "Buscar clientes en la base de datos"
+    },
+    {
+      "name": "b_virtualserver_client_list",
+      "id": 27,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "List clients online on a virtual server",
+      "desc_es": "Listar los clientes conectados"
+    },
+    {
+      "name": "b_virtualserver_client_search",
+      "id": 28,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Search for clients online on a virtual server",
+      "desc_es": "Buscar clientes conectados por nombre"
+    },
+    {
+      "name": "b_virtualserver_connectioninfo_view",
+      "id": 24,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve virtual server connection information",
+      "desc_es": "Ver la información de conexión del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_custom_search",
+      "id": 33,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Find custom fields",
+      "desc_es": "Buscar propiedades personalizadas de clientes"
+    },
+    {
+      "name": "b_virtualserver_info_view",
+      "id": 23,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve virtual server information",
+      "desc_es": "Ver la información del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_permission_find",
+      "id": 32,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Find permissions",
+      "desc_es": "Buscar permisos asignados en el servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_select",
+      "id": 22,
+      "kind": "bool",
+      "category_id_end": 33,
+      "teaspeak_only": false,
+      "desc_en": "Select a virtual server",
+      "desc_es": "Seleccionar (entrar en) un servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_join_ignore_password",
+      "id": 43,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Join virtual server ignoring its password",
+      "desc_es": "Entrar al servidor sin conocer la contraseña"
+    },
+    {
+      "name": "b_virtualserver_log_add",
+      "id": 42,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Write to virtual server log",
+      "desc_es": "Escribir entradas en el log del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_log_view",
+      "id": 41,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve virtual server log",
+      "desc_es": "Ver el log del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_notify_register",
+      "id": 44,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Register for server notifications",
+      "desc_es": "Registrarse para recibir notificaciones del servidor"
+    },
+    {
+      "name": "b_virtualserver_notify_unregister",
+      "id": 45,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Unregister from server notifications",
+      "desc_es": "Anular el registro de notificaciones del servidor"
+    },
+    {
+      "name": "b_virtualserver_permission_reset",
+      "id": 48,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Reset the server permission settings to default values",
+      "desc_es": "Resetear los permisos del servidor a sus valores por defecto"
+    },
+    {
+      "name": "b_virtualserver_snapshot_create",
+      "id": 46,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Create server snapshots",
+      "desc_es": "Crear snapshots del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_snapshot_deploy",
+      "id": 47,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Deploy server snapshots",
+      "desc_es": "Restaurar (desplegar) snapshots del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_start",
+      "id": 34,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Start own virtual server",
+      "desc_es": "Arrancar este servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_stop",
+      "id": 35,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Stop own virtual server",
+      "desc_es": "Parar este servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_token_delete_all",
+      "id": 40,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to delete all tokens and not only the owned ones",
+      "desc_es": "Borrar privilege keys (tokens) de cualquier cliente"
+    },
+    {
+      "name": "b_virtualserver_token_edit_all",
+      "id": 38,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": true,
+      "desc_en": "Edit all generated tokens",
+      "desc_es": "Editar privilege keys (tokens) de cualquier cliente"
+    },
+    {
+      "name": "b_virtualserver_token_list_all",
+      "id": 36,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to list all tokens and not only his own",
+      "desc_es": "Listar todos los privilege keys (tokens)"
+    },
+    {
+      "name": "b_virtualserver_token_use",
+      "id": 39,
+      "kind": "bool",
+      "category_id_end": 48,
+      "teaspeak_only": false,
+      "desc_en": "Use a privilege keys to gain access to groups",
+      "desc_es": "Usar privilege keys (tokens) para obtener grupos"
+    },
+    {
+      "name": "i_virtualserver_token_limit",
+      "id": 37,
+      "kind": "int",
+      "category_id_end": 48,
+      "teaspeak_only": true,
+      "desc_en": "Max number of pending tokens a client could have",
+      "desc_es": "Límite de privilege keys (tokens) del servidor"
+    },
+    {
+      "name": "b_virtualserver_modify_antiflood",
+      "id": 61,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify individual antiflood settings",
+      "desc_es": "Cambiar los ajustes antiflood"
+    },
+    {
+      "name": "b_virtualserver_modify_autostart",
+      "id": 70,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify server autostart",
+      "desc_es": "Cambiar el autoarranque del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_modify_channel_forced_silence",
+      "id": 59,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel force silence value",
+      "desc_es": "Cambiar los segundos de silencio forzado al entrar"
+    },
+    {
+      "name": "b_virtualserver_modify_channel_temp_delete_delay_default",
+      "id": 80,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify default temporary channel delete delay",
+      "desc_es": "Cambiar el retardo por defecto de borrado de canales temporales"
+    },
+    {
+      "name": "b_virtualserver_modify_codec_encryption_mode",
+      "id": 77,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify codec encryption mode",
+      "desc_es": "Cambiar el modo de cifrado del canal de voz"
+    },
+    {
+      "name": "b_virtualserver_modify_complain",
+      "id": 60,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify individual complain settings",
+      "desc_es": "Cambiar los ajustes de quejas (complains)"
+    },
+    {
+      "name": "b_virtualserver_modify_country_code",
+      "id": 76,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": true,
+      "desc_en": "Modify servers country code property",
+      "desc_es": "Cambiar el código de país del servidor"
+    },
+    {
+      "name": "b_virtualserver_modify_default_channeladmingroup",
+      "id": 58,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify default Channel Admin Group",
+      "desc_es": "Cambiar el grupo de admin de canal por defecto"
+    },
+    {
+      "name": "b_virtualserver_modify_default_channelgroup",
+      "id": 57,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify default Channel Group",
+      "desc_es": "Cambiar el grupo de canal por defecto"
+    },
+    {
+      "name": "b_virtualserver_modify_default_messages",
+      "id": 69,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to edit the default messages",
+      "desc_es": "Cambiar los mensajes por defecto del servidor"
+    },
+    {
+      "name": "b_virtualserver_modify_default_musicgroup",
+      "id": 56,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": true,
+      "desc_en": "Modify default music Group",
+      "desc_es": "Cambiar el grupo por defecto de music bots"
+    },
+    {
+      "name": "b_virtualserver_modify_default_servergroup",
+      "id": 55,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify default Server Group",
+      "desc_es": "Cambiar el grupo de servidor por defecto"
+    },
+    {
+      "name": "b_virtualserver_modify_ft_quotas",
+      "id": 63,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify file transfer quotas",
+      "desc_es": "Cambiar las cuotas de transferencia de archivos"
+    },
+    {
+      "name": "b_virtualserver_modify_ft_settings",
+      "id": 62,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify file transfer settings",
+      "desc_es": "Cambiar los ajustes de transferencia de archivos"
+    },
+    {
+      "name": "b_virtualserver_modify_host",
+      "id": 68,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": true,
+      "desc_en": "Modify server host",
+      "desc_es": "Cambiar el host (IP/dirección) del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_modify_hostbanner",
+      "id": 65,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify individual hostbanner settings",
+      "desc_es": "Cambiar el banner del host"
+    },
+    {
+      "name": "b_virtualserver_modify_hostbutton",
+      "id": 66,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify individual hostbutton settings",
+      "desc_es": "Cambiar el botón del host"
+    },
+    {
+      "name": "b_virtualserver_modify_hostmessage",
+      "id": 64,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify individual hostmessage settings",
+      "desc_es": "Cambiar el mensaje del host"
+    },
+    {
+      "name": "b_virtualserver_modify_icon_id",
+      "id": 75,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify server icon",
+      "desc_es": "Cambiar el icono del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_modify_log_settings",
+      "id": 73,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify log settings",
+      "desc_es": "Cambiar qué se registra en el log"
+    },
+    {
+      "name": "b_virtualserver_modify_maxchannels",
+      "id": 51,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": true,
+      "desc_en": "Modify servers max channels",
+      "desc_es": "Cambiar el número máximo de canales"
+    },
+    {
+      "name": "b_virtualserver_modify_maxclients",
+      "id": 52,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify servers max clients",
+      "desc_es": "Cambiar el número máximo de clientes (slots)"
+    },
+    {
+      "name": "b_virtualserver_modify_min_client_version",
+      "id": 74,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify min client version",
+      "desc_es": "Cambiar la versión mínima de cliente aceptada"
+    },
+    {
+      "name": "b_virtualserver_modify_music_bot_limit",
+      "id": 81,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": true,
+      "desc_en": "Allow client to edit the server music bot limit",
+      "desc_es": "Cambiar el límite de music bots del servidor"
+    },
+    {
+      "name": "b_virtualserver_modify_name",
+      "id": 49,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify server name",
+      "desc_es": "Cambiar el nombre del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_modify_needed_identity_security_level",
+      "id": 71,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify required identity security level",
+      "desc_es": "Cambiar el nivel de seguridad de identidad requerido"
+    },
+    {
+      "name": "b_virtualserver_modify_password",
+      "id": 54,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify server password",
+      "desc_es": "Cambiar la contraseña del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_modify_port",
+      "id": 67,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify server port",
+      "desc_es": "Cambiar el puerto del servidor virtual"
+    },
+    {
+      "name": "b_virtualserver_modify_priority_speaker_dimm_modificator",
+      "id": 72,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify priority speaker dimm modificator",
+      "desc_es": "Cambiar la atenuación aplicada a los demás cuando habla un priority speaker"
+    },
+    {
+      "name": "b_virtualserver_modify_reserved_slots",
+      "id": 53,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify reserved slots",
+      "desc_es": "Cambiar los slots reservados del servidor"
+    },
+    {
+      "name": "b_virtualserver_modify_temporary_passwords",
+      "id": 78,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify temporary serverpasswords",
+      "desc_es": "Gestionar las contraseñas temporales del servidor"
+    },
+    {
+      "name": "b_virtualserver_modify_temporary_passwords_own",
+      "id": 79,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify own temporary serverpasswords",
+      "desc_es": "Gestionar las contraseñas temporales propias"
+    },
+    {
+      "name": "b_virtualserver_modify_welcomemessage",
+      "id": 50,
+      "kind": "bool",
+      "category_id_end": 81,
+      "teaspeak_only": false,
+      "desc_en": "Modify welcome message",
+      "desc_es": "Cambiar el mensaje de bienvenida"
+    },
+    {
+      "name": "b_channel_group_inheritance_end",
+      "id": 84,
+      "kind": "bool",
+      "category_id_end": 86,
+      "teaspeak_only": false,
+      "desc_en": "Stop inheritance of channel group permissions",
+      "desc_es": "Cortar en este canal la herencia de permisos de grupos de canal"
+    },
+    {
+      "name": "i_channel_max_depth",
+      "id": 83,
+      "kind": "int",
+      "category_id_end": 86,
+      "teaspeak_only": false,
+      "desc_en": "Max channel creation depth in hierarchy",
+      "desc_es": "Profundidad máxima al crear subcanales en la jerarquía"
+    },
+    {
+      "name": "i_channel_min_depth",
+      "id": 82,
+      "kind": "int",
+      "category_id_end": 86,
+      "teaspeak_only": false,
+      "desc_en": "Min channel creation depth in hierarchy",
+      "desc_es": "Profundidad mínima al crear subcanales en la jerarquía"
+    },
+    {
+      "name": "i_channel_needed_permission_modify_power",
+      "id": 86,
+      "kind": "int",
+      "category_id_end": 86,
+      "teaspeak_only": false,
+      "desc_en": "Needed modify channel permission power",
+      "desc_es": "Poder de modificación de permisos necesario del canal"
+    },
+    {
+      "name": "i_channel_permission_modify_power",
+      "id": 85,
+      "kind": "int",
+      "category_id_end": 86,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel permission power",
+      "desc_es": "Poder para modificar los permisos de canales"
+    },
+    {
+      "name": "b_channel_info_view",
+      "id": 87,
+      "kind": "bool",
+      "category_id_end": 88,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve channel information",
+      "desc_es": "Ver información detallada de los canales"
+    },
+    {
+      "name": "b_virtualserver_channel_permission_list",
+      "id": 88,
+      "kind": "bool",
+      "category_id_end": 88,
+      "teaspeak_only": false,
+      "desc_en": "Allows the client to view all channel permissions",
+      "desc_es": "Ver la lista completa de permisos de canales"
+    },
+    {
+      "name": "b_channel_create_child",
+      "id": 89,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create sub-channels",
+      "desc_es": "Crear subcanales"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_history_unlimited",
+      "id": 108,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": true,
+      "desc_en": "Allows the user to set the channel conversation history to unlimited",
+      "desc_es": "Historial de conversación ilimitado al crear/editar canales"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_mode_none",
+      "id": 111,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": true,
+      "desc_en": "Allows the user to set the channel conversation mode to none",
+      "desc_es": "Crear/editar canales sin conversación"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_mode_private",
+      "id": 109,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": true,
+      "desc_en": "Allows the user to set the channel conversation mode to private",
+      "desc_es": "Crear/editar canales con conversación privada"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_mode_public",
+      "id": 110,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": true,
+      "desc_en": "Allows the user to set the channel conversation mode to public",
+      "desc_es": "Crear/editar canales con conversación pública"
+    },
+    {
+      "name": "b_channel_create_modify_with_codec_opusmusic",
+      "id": 97,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels using OPUS (music) codec",
+      "desc_es": "Crear/editar canales con códec Opus música"
+    },
+    {
+      "name": "b_channel_create_modify_with_codec_opusvoice",
+      "id": 96,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels using OPUS (voice) codec",
+      "desc_es": "Crear/editar canales con códec Opus voz"
+    },
+    {
+      "name": "b_channel_create_modify_with_force_password",
+      "id": 105,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create new channels only with password",
+      "desc_es": "Forzar contraseña al crear/editar canales"
+    },
+    {
+      "name": "b_channel_create_permanent",
+      "id": 90,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create permanent channels",
+      "desc_es": "Crear canales permanentes"
+    },
+    {
+      "name": "b_channel_create_semi_permanent",
+      "id": 91,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create semi-permanent channels",
+      "desc_es": "Crear canales semipermanentes"
+    },
+    {
+      "name": "b_channel_create_temporary",
+      "id": 92,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create temporary channels",
+      "desc_es": "Crear canales temporales"
+    },
+    {
+      "name": "b_channel_create_with_default",
+      "id": 103,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create default channels",
+      "desc_es": "Crear canales y marcar uno como canal por defecto"
+    },
+    {
+      "name": "b_channel_create_with_description",
+      "id": 94,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with a description",
+      "desc_es": "Crear canales con descripción"
+    },
+    {
+      "name": "b_channel_create_with_maxclients",
+      "id": 100,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with custom max clients",
+      "desc_es": "Crear canales con límite de clientes"
+    },
+    {
+      "name": "b_channel_create_with_maxfamilyclients",
+      "id": 101,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with custom max family clients",
+      "desc_es": "Crear canales con límite de clientes por familia"
+    },
+    {
+      "name": "b_channel_create_with_needed_talk_power",
+      "id": 104,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with needed talk power",
+      "desc_es": "Crear canales con poder de habla requerido"
+    },
+    {
+      "name": "b_channel_create_with_password",
+      "id": 95,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create password protected channels",
+      "desc_es": "Crear canales con contraseña"
+    },
+    {
+      "name": "b_channel_create_with_sortorder",
+      "id": 102,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with custom sort order",
+      "desc_es": "Crear canales con orden personalizado"
+    },
+    {
+      "name": "b_channel_create_with_topic",
+      "id": 93,
+      "kind": "bool",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with a topic",
+      "desc_es": "Crear canales con tema (topic)"
+    },
+    {
+      "name": "i_channel_create_modify_conversation_history_length",
+      "id": 107,
+      "kind": "int",
+      "category_id_end": 111,
+      "teaspeak_only": true,
+      "desc_en": "Upper limmit for the setting of the max conversation history limit",
+      "desc_es": "Tamaño del historial de conversación al crear/editar canales"
+    },
+    {
+      "name": "i_channel_create_modify_with_codec_latency_factor_min",
+      "id": 99,
+      "kind": "int",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with minimal custom codec latency factor",
+      "desc_es": "Factor de latencia mínimo al crear/editar canales"
+    },
+    {
+      "name": "i_channel_create_modify_with_codec_maxquality",
+      "id": 98,
+      "kind": "int",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Create channels with custom codec quality",
+      "desc_es": "Calidad máxima de códec al crear/editar canales"
+    },
+    {
+      "name": "i_channel_create_modify_with_temp_delete_delay",
+      "id": 106,
+      "kind": "int",
+      "category_id_end": 111,
+      "teaspeak_only": false,
+      "desc_en": "Max delete delay for temporary channels",
+      "desc_es": "Retardo de borrado al crear/editar canales temporales"
+    },
+    {
+      "name": "b_channel_create_modify_sidebar_mode",
+      "id": 112,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": true,
+      "desc_en": "Allows the user to change the channels sidebar apperiance",
+      "desc_es": "Crear/editar el modo de barra lateral del canal"
+    },
+    {
+      "name": "b_channel_modify_codec",
+      "id": 122,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel codec",
+      "desc_es": "Cambiar el códec de los canales"
+    },
+    {
+      "name": "b_channel_modify_codec_latency_factor",
+      "id": 124,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel codec latency factor",
+      "desc_es": "Cambiar el factor de latencia del códec"
+    },
+    {
+      "name": "b_channel_modify_codec_quality",
+      "id": 123,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel codec quality",
+      "desc_es": "Cambiar la calidad del códec"
+    },
+    {
+      "name": "b_channel_modify_description",
+      "id": 120,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel description",
+      "desc_es": "Cambiar la descripción de los canales"
+    },
+    {
+      "name": "b_channel_modify_make_codec_encrypted",
+      "id": 131,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Make channel codec encrypted",
+      "desc_es": "Activar el cifrado de voz del canal"
+    },
+    {
+      "name": "b_channel_modify_make_default",
+      "id": 114,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Make channel default",
+      "desc_es": "Marcar un canal como canal por defecto"
+    },
+    {
+      "name": "b_channel_modify_make_permanent",
+      "id": 115,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Make channel permanent",
+      "desc_es": "Convertir canales en permanentes"
+    },
+    {
+      "name": "b_channel_modify_make_semi_permanent",
+      "id": 116,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Make channel semi-permanent",
+      "desc_es": "Convertir canales en semipermanentes"
+    },
+    {
+      "name": "b_channel_modify_make_temporary",
+      "id": 117,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Make channel temporary",
+      "desc_es": "Convertir canales en temporales"
+    },
+    {
+      "name": "b_channel_modify_maxclients",
+      "id": 125,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channels max clients",
+      "desc_es": "Cambiar el límite de clientes del canal"
+    },
+    {
+      "name": "b_channel_modify_maxfamilyclients",
+      "id": 126,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channels max family clients",
+      "desc_es": "Cambiar el límite de clientes por familia del canal"
+    },
+    {
+      "name": "b_channel_modify_name",
+      "id": 118,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel name",
+      "desc_es": "Renombrar canales"
+    },
+    {
+      "name": "b_channel_modify_needed_talk_power",
+      "id": 128,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Change needed channel talk power",
+      "desc_es": "Cambiar el poder de habla requerido del canal"
+    },
+    {
+      "name": "b_channel_modify_parent",
+      "id": 113,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Move channels",
+      "desc_es": "Mover canales (cambiar su canal padre)"
+    },
+    {
+      "name": "b_channel_modify_password",
+      "id": 121,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel password",
+      "desc_es": "Cambiar la contraseña de los canales"
+    },
+    {
+      "name": "b_channel_modify_sortorder",
+      "id": 127,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel sort order",
+      "desc_es": "Cambiar el orden del canal entre sus hermanos"
+    },
+    {
+      "name": "b_channel_modify_temp_delete_delay",
+      "id": 132,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify temporary channel delete delay",
+      "desc_es": "Cambiar el retardo de borrado de canales temporales"
+    },
+    {
+      "name": "b_channel_modify_topic",
+      "id": 119,
+      "kind": "bool",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Modify channel topic",
+      "desc_es": "Cambiar el tema (topic) de los canales"
+    },
+    {
+      "name": "i_channel_modify_power",
+      "id": 129,
+      "kind": "int",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Channel modify power",
+      "desc_es": "Poder para editar canales"
+    },
+    {
+      "name": "i_channel_needed_modify_power",
+      "id": 130,
+      "kind": "int",
+      "category_id_end": 132,
+      "teaspeak_only": false,
+      "desc_en": "Needed channel modify power",
+      "desc_es": "Poder de edición necesario del canal"
+    },
+    {
+      "name": "b_channel_conversation_message_delete",
+      "id": 133,
+      "kind": "bool",
+      "category_id_end": 139,
+      "teaspeak_only": true,
+      "desc_en": "If set the user is able to delete conversation messages",
+      "desc_es": "Borrar mensajes de la conversación del canal"
+    },
+    {
+      "name": "b_channel_delete_flag_force",
+      "id": 137,
+      "kind": "bool",
+      "category_id_end": 139,
+      "teaspeak_only": false,
+      "desc_en": "Force channel delete",
+      "desc_es": "Forzar el borrado de canales que tienen subcanales"
+    },
+    {
+      "name": "b_channel_delete_permanent",
+      "id": 134,
+      "kind": "bool",
+      "category_id_end": 139,
+      "teaspeak_only": false,
+      "desc_en": "Delete permanent channels",
+      "desc_es": "Borrar canales permanentes"
+    },
+    {
+      "name": "b_channel_delete_semi_permanent",
+      "id": 135,
+      "kind": "bool",
+      "category_id_end": 139,
+      "teaspeak_only": false,
+      "desc_en": "Delete semi-permanent channels",
+      "desc_es": "Borrar canales semipermanentes"
+    },
+    {
+      "name": "b_channel_delete_temporary",
+      "id": 136,
+      "kind": "bool",
+      "category_id_end": 139,
+      "teaspeak_only": false,
+      "desc_en": "Delete temporary channels",
+      "desc_es": "Borrar canales temporales"
+    },
+    {
+      "name": "i_channel_delete_power",
+      "id": 138,
+      "kind": "int",
+      "category_id_end": 139,
+      "teaspeak_only": false,
+      "desc_en": "Delete channel power",
+      "desc_es": "Poder para borrar canales"
+    },
+    {
+      "name": "i_channel_needed_delete_power",
+      "id": 139,
+      "kind": "int",
+      "category_id_end": 139,
+      "teaspeak_only": false,
+      "desc_en": "Needed delete channel power",
+      "desc_es": "Poder de borrado necesario del canal"
+    },
+    {
+      "name": "b_channel_ignore_description_view_power",
+      "id": 156,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to bypass the channel description view power",
+      "desc_es": "Ignorar el poder de ver descripciones de canales"
+    },
+    {
+      "name": "b_channel_ignore_join_power",
+      "id": 147,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to bypass the channel join power",
+      "desc_es": "Ignorar el poder de entrada de los canales"
+    },
+    {
+      "name": "b_channel_ignore_subscribe_power",
+      "id": 153,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to bypass the subscribe power",
+      "desc_es": "Ignorar el poder de suscripción de los canales"
+    },
+    {
+      "name": "b_channel_ignore_view_power",
+      "id": 150,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": true,
+      "desc_en": "If set the client see's every channel",
+      "desc_es": "Ignorar el poder de visualización de los canales"
+    },
+    {
+      "name": "b_channel_join_ignore_maxclients",
+      "id": 144,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Ignore channels max clients limit",
+      "desc_es": "Entrar en canales llenos (ignorar su límite)"
+    },
+    {
+      "name": "b_channel_join_ignore_password",
+      "id": 143,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Join channel ignoring its password",
+      "desc_es": "Entrar en canales con contraseña sin conocerla"
+    },
+    {
+      "name": "b_channel_join_permanent",
+      "id": 140,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Join permanent channels",
+      "desc_es": "Entrar en canales permanentes"
+    },
+    {
+      "name": "b_channel_join_semi_permanent",
+      "id": 141,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Join semi-permanent channels",
+      "desc_es": "Entrar en canales semipermanentes"
+    },
+    {
+      "name": "b_channel_join_temporary",
+      "id": 142,
+      "kind": "bool",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Join temporary channels",
+      "desc_es": "Entrar en canales temporales"
+    },
+    {
+      "name": "i_channel_description_view_power",
+      "id": 154,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Channel description view power",
+      "desc_es": "Poder para ver descripciones de canales"
+    },
+    {
+      "name": "i_channel_join_power",
+      "id": 145,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Channel join power",
+      "desc_es": "Poder para entrar en canales"
+    },
+    {
+      "name": "i_channel_needed_description_view_power",
+      "id": 155,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Needed channel needed description view power",
+      "desc_es": "Poder de visualización de descripción necesario del canal"
+    },
+    {
+      "name": "i_channel_needed_join_power",
+      "id": 146,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Needed channel join power",
+      "desc_es": "Poder de entrada necesario del canal"
+    },
+    {
+      "name": "i_channel_needed_subscribe_power",
+      "id": 152,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Needed channel subscribe power",
+      "desc_es": "Poder de suscripción necesario del canal"
+    },
+    {
+      "name": "i_channel_needed_view_power",
+      "id": 149,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": true,
+      "desc_en": "Needed channel view power",
+      "desc_es": "Poder de visualización necesario del canal"
+    },
+    {
+      "name": "i_channel_subscribe_power",
+      "id": 151,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": false,
+      "desc_en": "Channel subscribe power",
+      "desc_es": "Poder para suscribirse a canales (recibir su contenido)"
+    },
+    {
+      "name": "i_channel_view_power",
+      "id": 148,
+      "kind": "int",
+      "category_id_end": 156,
+      "teaspeak_only": true,
+      "desc_en": "Channel view power",
+      "desc_es": "Poder para ver canales en el árbol"
+    },
+    {
+      "name": "b_group_is_permanent",
+      "id": 162,
+      "kind": "bool",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Group is permanent",
+      "desc_es": "Marca el grupo como permanente (uso interno del servidor)"
+    },
+    {
+      "name": "b_icon_manage",
+      "id": 161,
+      "kind": "bool",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Enables icon management",
+      "desc_es": "Gestionar iconos (subir y borrar)"
+    },
+    {
+      "name": "i_group_auto_update_max_value",
+      "id": 164,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Group auto-update max value",
+      "desc_es": "Valor máximo del tipo de auto-asignación de grupos"
+    },
+    {
+      "name": "i_group_auto_update_type",
+      "id": 163,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Group auto-update type",
+      "desc_es": "Tipo de auto-asignación de grupos por versión de cliente"
+    },
+    {
+      "name": "i_group_show_name_in_tree",
+      "id": 166,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Show group name in tree depending on selected mode",
+      "desc_es": "Mostrar el nombre del grupo junto al nick en el árbol"
+    },
+    {
+      "name": "i_group_sort_id",
+      "id": 165,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Group sort id",
+      "desc_es": "Orden del grupo en la lista del cliente"
+    },
+    {
+      "name": "i_icon_id",
+      "id": 157,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Group icon identifier",
+      "desc_es": "Id del icono asignado (a grupos o clientes)"
+    },
+    {
+      "name": "i_max_icon_filesize",
+      "id": 158,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": false,
+      "desc_en": "Max icon filesize in bytes",
+      "desc_es": "Tamaño máximo de subida de iconos"
+    },
+    {
+      "name": "i_max_playlist_size",
+      "id": 159,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": true,
+      "desc_en": "Max songs within one playlist",
+      "desc_es": "Número máximo de canciones por playlist"
+    },
+    {
+      "name": "i_max_playlists",
+      "id": 160,
+      "kind": "int",
+      "category_id_end": 166,
+      "teaspeak_only": true,
+      "desc_en": "Max amount of playlists a client could own",
+      "desc_es": "Número máximo de playlists"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_client_list",
+      "id": 172,
+      "kind": "bool",
+      "category_id_end": 172,
+      "teaspeak_only": false,
+      "desc_en": "List clients from a channel group",
+      "desc_es": "Ver los miembros de los grupos de canal"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_list",
+      "id": 170,
+      "kind": "bool",
+      "category_id_end": 172,
+      "teaspeak_only": false,
+      "desc_en": "List channel groups",
+      "desc_es": "Listar los grupos de canal"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_permission_list",
+      "id": 171,
+      "kind": "bool",
+      "category_id_end": 172,
+      "teaspeak_only": false,
+      "desc_en": "Allows the client to view all channel group permissions",
+      "desc_es": "Ver los permisos de los grupos de canal"
+    },
+    {
+      "name": "b_virtualserver_servergroup_client_list",
+      "id": 169,
+      "kind": "bool",
+      "category_id_end": 172,
+      "teaspeak_only": false,
+      "desc_en": "List clients from a server group",
+      "desc_es": "Ver los miembros de los grupos de servidor"
+    },
+    {
+      "name": "b_virtualserver_servergroup_list",
+      "id": 167,
+      "kind": "bool",
+      "category_id_end": 172,
+      "teaspeak_only": false,
+      "desc_en": "List server groups",
+      "desc_es": "Listar los grupos de servidor"
+    },
+    {
+      "name": "b_virtualserver_servergroup_permission_list",
+      "id": 168,
+      "kind": "bool",
+      "category_id_end": 172,
+      "teaspeak_only": false,
+      "desc_en": "Allows the client to view all server group permissions",
+      "desc_es": "Ver los permisos de los grupos de servidor"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_create",
+      "id": 174,
+      "kind": "bool",
+      "category_id_end": 174,
+      "teaspeak_only": false,
+      "desc_en": "Create channel groups",
+      "desc_es": "Crear grupos de canal"
+    },
+    {
+      "name": "b_virtualserver_servergroup_create",
+      "id": 173,
+      "kind": "bool",
+      "category_id_end": 174,
+      "teaspeak_only": false,
+      "desc_en": "Create server groups",
+      "desc_es": "Crear grupos de servidor"
+    },
+    {
+      "name": "b_permission_modify_power_ignore",
+      "id": 198,
+      "kind": "bool",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "Ignore needed permission modify power",
+      "desc_es": "Ignorar los poderes ajenos al modificar permisos"
+    },
+    {
+      "name": "i_channel_group_member_add_power",
+      "id": 185,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Channel group member add power",
+      "desc_es": "Poder para asignar grupos de canal a clientes"
+    },
+    {
+      "name": "i_channel_group_member_remove_power",
+      "id": 188,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Channel group member delete power",
+      "desc_es": "Poder para quitar grupos de canal a clientes"
+    },
+    {
+      "name": "i_channel_group_modify_power",
+      "id": 183,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Channel group modify power",
+      "desc_es": "Poder para editar grupos de canal"
+    },
+    {
+      "name": "i_channel_group_needed_member_add_power",
+      "id": 187,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Needed channel group member add power",
+      "desc_es": "Poder de alta necesario del grupo de canal"
+    },
+    {
+      "name": "i_channel_group_needed_member_remove_power",
+      "id": 190,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Needed channel group member delete power",
+      "desc_es": "Poder de baja necesario del grupo de canal"
+    },
+    {
+      "name": "i_channel_group_needed_modify_power",
+      "id": 184,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Needed channel group modify power",
+      "desc_es": "Poder de edición necesario del grupo de canal"
+    },
+    {
+      "name": "i_channel_group_self_add_power",
+      "id": 186,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Channel group self add power",
+      "desc_es": "Poder para asignarse a sí mismo grupos de canal"
+    },
+    {
+      "name": "i_channel_group_self_remove_power",
+      "id": 189,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Channel group self delete power",
+      "desc_es": "Poder para quitarse a sí mismo grupos de canal"
+    },
+    {
+      "name": "i_group_member_add_power",
+      "id": 191,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "The displayed member add power (Enables/Disabled the group in the select menu)",
+      "desc_es": "Poder genérico para añadir miembros a grupos"
+    },
+    {
+      "name": "i_group_member_remove_power",
+      "id": 193,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "The displayed member add power (Enables/Disabled the group in the select menu)",
+      "desc_es": "Poder genérico para quitar miembros de grupos"
+    },
+    {
+      "name": "i_group_modify_power",
+      "id": 195,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "The displayed member add power (Enables/Disabled the group in the select menu)",
+      "desc_es": "Poder genérico para editar grupos"
+    },
+    {
+      "name": "i_group_needed_member_add_power",
+      "id": 192,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "The needed displayed member add power (Enables/Disabled the group in the select menu)",
+      "desc_es": "Poder de alta necesario del grupo"
+    },
+    {
+      "name": "i_group_needed_member_remove_power",
+      "id": 194,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "The needed displayed member add power (Enables/Disabled the group in the select menu)",
+      "desc_es": "Poder de baja necesario del grupo"
+    },
+    {
+      "name": "i_group_needed_modify_power",
+      "id": 196,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "The needed displayed member add power (Enables/Disabled the group in the select menu)",
+      "desc_es": "Poder de edición necesario del grupo"
+    },
+    {
+      "name": "i_permission_modify_power",
+      "id": 197,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": false,
+      "desc_en": "Permission modify power",
+      "desc_es": "Poder para modificar permisos"
+    },
+    {
+      "name": "i_server_group_member_add_power",
+      "id": 177,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Server group member add power",
+      "desc_es": "Poder para añadir clientes a grupos de servidor"
+    },
+    {
+      "name": "i_server_group_member_remove_power",
+      "id": 180,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Server group member delete power",
+      "desc_es": "Poder para quitar clientes de grupos de servidor"
+    },
+    {
+      "name": "i_server_group_modify_power",
+      "id": 175,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Server group modify power",
+      "desc_es": "Poder para editar grupos de servidor"
+    },
+    {
+      "name": "i_server_group_needed_member_add_power",
+      "id": 179,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Needed server group member add power",
+      "desc_es": "Poder de alta necesario del grupo de servidor"
+    },
+    {
+      "name": "i_server_group_needed_member_remove_power",
+      "id": 182,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Needed server group member delete power",
+      "desc_es": "Poder de baja necesario del grupo de servidor"
+    },
+    {
+      "name": "i_server_group_needed_modify_power",
+      "id": 176,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Needed server group modify power",
+      "desc_es": "Poder de edición necesario del grupo de servidor"
+    },
+    {
+      "name": "i_server_group_self_add_power",
+      "id": 178,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Server group self add power",
+      "desc_es": "Poder para añadirse a sí mismo a grupos de servidor"
+    },
+    {
+      "name": "i_server_group_self_remove_power",
+      "id": 181,
+      "kind": "int",
+      "category_id_end": 198,
+      "teaspeak_only": true,
+      "desc_en": "Server group self delete power",
+      "desc_es": "Poder para quitarse a sí mismo de grupos de servidor"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_delete",
+      "id": 200,
+      "kind": "bool",
+      "category_id_end": 200,
+      "teaspeak_only": false,
+      "desc_en": "Delete channel groups",
+      "desc_es": "Borrar grupos de canal"
+    },
+    {
+      "name": "b_virtualserver_servergroup_delete",
+      "id": 199,
+      "kind": "bool",
+      "category_id_end": 200,
+      "teaspeak_only": false,
+      "desc_en": "Delete server groups",
+      "desc_es": "Borrar grupos de servidor"
+    },
+    {
+      "name": "b_client_allow_invalid_badges",
+      "id": 222,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allow client to have invalid badges",
+      "desc_es": "Permitir al cliente usar badges inválidos"
+    },
+    {
+      "name": "b_client_allow_invalid_packet",
+      "id": 221,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allow client to send invalid packets",
+      "desc_es": "Permitir al cliente enviar paquetes inválidos"
+    },
+    {
+      "name": "b_client_avatar_delete_other",
+      "id": 227,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Allow deletion of avatars from other clients",
+      "desc_es": "Borrar avatares de otros clientes"
+    },
+    {
+      "name": "b_client_enforce_valid_hwid",
+      "id": 220,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Enforces the client to have a valid hardware id",
+      "desc_es": "Exigir hwid válido a los clientes"
+    },
+    {
+      "name": "b_client_force_push_to_talk",
+      "id": 216,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Force Push-To-Talk capture mode",
+      "desc_es": "Obligar al cliente a usar push-to-talk"
+    },
+    {
+      "name": "b_client_ignore_antiflood",
+      "id": 219,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Ignore antiflood measurements",
+      "desc_es": "Ignorar el antiflood"
+    },
+    {
+      "name": "b_client_ignore_bans",
+      "id": 217,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Ignore bans",
+      "desc_es": "Ignorar los bans (entrar aunque esté baneado)"
+    },
+    {
+      "name": "b_client_ignore_sticky",
+      "id": 229,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Client ignores sticky flag",
+      "desc_es": "Ignorar sticky (permitir salir del canal fijado)"
+    },
+    {
+      "name": "b_client_ignore_vpn",
+      "id": 218,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Ignore the vpn check",
+      "desc_es": "Ignorar el bloqueo de VPN"
+    },
+    {
+      "name": "b_client_is_priority_speaker",
+      "id": 214,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Toogels the client priority speaker mode",
+      "desc_es": "Marca al cliente como priority speaker (uso interno)"
+    },
+    {
+      "name": "b_client_is_sticky",
+      "id": 228,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Client will be sticked to current channel",
+      "desc_es": "Marca al cliente como sticky (fijado a su canal)"
+    },
+    {
+      "name": "b_client_issue_client_query_command",
+      "id": 223,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Issue query commands from client",
+      "desc_es": "Enviar comandos de ServerQuery desde el cliente"
+    },
+    {
+      "name": "b_client_music_create_permanent",
+      "id": 230,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to create permanent music bots",
+      "desc_es": "Crear music bots permanentes"
+    },
+    {
+      "name": "b_client_music_create_semi_permanent",
+      "id": 231,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to create semi permanent music bots",
+      "desc_es": "Crear music bots semipermanentes"
+    },
+    {
+      "name": "b_client_music_create_temporary",
+      "id": 232,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Permission to create a music bot",
+      "desc_es": "Crear music bots temporales"
+    },
+    {
+      "name": "b_client_music_modify_permanent",
+      "id": 233,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to make a bot permanent",
+      "desc_es": "Editar music bots permanentes de otros"
+    },
+    {
+      "name": "b_client_music_modify_semi_permanent",
+      "id": 234,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to make a bot semi permanent",
+      "desc_es": "Editar music bots semipermanentes de otros"
+    },
+    {
+      "name": "b_client_music_modify_temporary",
+      "id": 235,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Permission to make a music bot temporary",
+      "desc_es": "Editar music bots temporales de otros"
+    },
+    {
+      "name": "b_client_request_talker",
+      "id": 226,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Allow to request talk power",
+      "desc_es": "Pedir permiso para hablar (status talker)"
+    },
+    {
+      "name": "b_client_skip_channelgroup_permissions",
+      "id": 215,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Ignore channel group permissions",
+      "desc_es": "Saltarse los permisos del grupo de canal"
+    },
+    {
+      "name": "b_client_use_channel_commander",
+      "id": 225,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Use channel commander",
+      "desc_es": "Usar el modo channel commander"
+    },
+    {
+      "name": "b_client_use_priority_speaker",
+      "id": 213,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to use priority speaker",
+      "desc_es": "Usar el modo priority speaker (atenua a los demás)"
+    },
+    {
+      "name": "b_client_use_reserved_slot",
+      "id": 224,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Use an reserved slot",
+      "desc_es": "Ocupar slots reservados"
+    },
+    {
+      "name": "b_playlist_create",
+      "id": 247,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to create playlists",
+      "desc_es": "Crear playlists"
+    },
+    {
+      "name": "b_virtualserver_playlist_permission_list",
+      "id": 246,
+      "kind": "bool",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to view all playlist permissions",
+      "desc_es": "Ver la lista de permisos de playlists"
+    },
+    {
+      "name": "i_client_max_avatar_filesize",
+      "id": 207,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Max avatar filesize in bytes",
+      "desc_es": "Tamaño máximo del avatar"
+    },
+    {
+      "name": "i_client_max_channel_subscriptions",
+      "id": 208,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Max channel subscriptions",
+      "desc_es": "Límite de suscripciones a canales por cliente"
+    },
+    {
+      "name": "i_client_max_channels",
+      "id": 209,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Limit of created channels",
+      "desc_es": "Límite de canales que puede crear el cliente"
+    },
+    {
+      "name": "i_client_max_clones_hwid",
+      "id": 205,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Max additional connections per client hardware id",
+      "desc_es": "Límite de conexiones simultáneas por hwid"
+    },
+    {
+      "name": "i_client_max_clones_ip",
+      "id": 204,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Max additional connections per client address",
+      "desc_es": "Límite de conexiones simultáneas por IP"
+    },
+    {
+      "name": "i_client_max_clones_uid",
+      "id": 203,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Max additional connections per client identity",
+      "desc_es": "Límite de clones por identidad (uid)"
+    },
+    {
+      "name": "i_client_max_idletime",
+      "id": 206,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Max idle time in seconds",
+      "desc_es": "Tiempo máximo de inactividad permitido (segundos)"
+    },
+    {
+      "name": "i_client_max_permanent_channels",
+      "id": 212,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Limit of created permanent channels",
+      "desc_es": "Límite de canales permanentes que puede crear el cliente"
+    },
+    {
+      "name": "i_client_max_semi_channels",
+      "id": 211,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Limit of created semi-permanent channels",
+      "desc_es": "Límite de canales semipermanentes que puede crear el cliente"
+    },
+    {
+      "name": "i_client_max_temporary_channels",
+      "id": 210,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Limit of created temporary channels",
+      "desc_es": "Límite de canales temporales que puede crear el cliente"
+    },
+    {
+      "name": "i_client_music_create_modify_max_volume",
+      "id": 236,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Sets the max allowed music bot volume",
+      "desc_es": "Volumen máximo de los music bots que crea/edita"
+    },
+    {
+      "name": "i_client_music_delete_power",
+      "id": 239,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to delete the music bot",
+      "desc_es": "Poder para borrar music bots de otros"
+    },
+    {
+      "name": "i_client_music_limit",
+      "id": 237,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "The limit of music bots bound to this client",
+      "desc_es": "Límite de music bots del cliente"
+    },
+    {
+      "name": "i_client_music_modify_power",
+      "id": 242,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to modify the music bot settings",
+      "desc_es": "Poder para editar music bots de otros"
+    },
+    {
+      "name": "i_client_music_needed_delete_power",
+      "id": 238,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Required power to delete the music bot",
+      "desc_es": "Poder de borrado necesario del music bot"
+    },
+    {
+      "name": "i_client_music_needed_modify_power",
+      "id": 243,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Required power to modify the bot settings",
+      "desc_es": "Poder de edición necesario del music bot"
+    },
+    {
+      "name": "i_client_music_needed_play_power",
+      "id": 241,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Required power to play music",
+      "desc_es": "Poder de reproducción necesario del music bot"
+    },
+    {
+      "name": "i_client_music_needed_rename_power",
+      "id": 245,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "The required rename power for a music bot",
+      "desc_es": "Poder de renombrado necesario del music bot"
+    },
+    {
+      "name": "i_client_music_play_power",
+      "id": 240,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to play music",
+      "desc_es": "Poder para reproducir audio con music bots"
+    },
+    {
+      "name": "i_client_music_rename_power",
+      "id": 244,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to rename the bot",
+      "desc_es": "Poder para renombrar music bots de otros"
+    },
+    {
+      "name": "i_client_needed_permission_modify_power",
+      "id": 202,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Needed client permission modify power",
+      "desc_es": "Poder de modificación de permisos necesario del cliente"
+    },
+    {
+      "name": "i_client_permission_modify_power",
+      "id": 201,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": false,
+      "desc_en": "Client permission modify power",
+      "desc_es": "Poder para modificar permisos de clientes"
+    },
+    {
+      "name": "i_playlist_delete_power",
+      "id": 254,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to delete the playlist",
+      "desc_es": "Poder para borrar playlists"
+    },
+    {
+      "name": "i_playlist_modify_power",
+      "id": 250,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to modify the playlist properties",
+      "desc_es": "Poder para editar playlists"
+    },
+    {
+      "name": "i_playlist_needed_delete_power",
+      "id": 255,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to delete the playlist",
+      "desc_es": "Poder de borrado necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_needed_modify_power",
+      "id": 251,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to modify the playlist properties",
+      "desc_es": "Poder de edición necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_needed_permission_modify_power",
+      "id": 253,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to modify the playlist permissions",
+      "desc_es": "Poder de modificación de permisos necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_needed_view_power",
+      "id": 249,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to see a playlist, and their songs",
+      "desc_es": "Poder de visualización necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_permission_modify_power",
+      "id": 252,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to modify the playlist permissions",
+      "desc_es": "Poder para editar los permisos de playlists"
+    },
+    {
+      "name": "i_playlist_song_add_power",
+      "id": 256,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to add songs to a playlist",
+      "desc_es": "Poder para añadir canciones a playlists"
+    },
+    {
+      "name": "i_playlist_song_move_power",
+      "id": 260,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to move songs witin a playlist",
+      "desc_es": "Poder para reordenar canciones de playlists"
+    },
+    {
+      "name": "i_playlist_song_needed_add_power",
+      "id": 257,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to add songs to a playlist",
+      "desc_es": "Poder de adición necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_song_needed_move_power",
+      "id": 261,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to move songs within a playlist",
+      "desc_es": "Poder de reordenación necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_song_needed_remove_power",
+      "id": 259,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Needed power to remove songs from a playlist",
+      "desc_es": "Poder de eliminación necesario de la playlist"
+    },
+    {
+      "name": "i_playlist_song_remove_power",
+      "id": 258,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to remove songs from a playlist",
+      "desc_es": "Poder para quitar canciones de playlists"
+    },
+    {
+      "name": "i_playlist_view_power",
+      "id": 248,
+      "kind": "int",
+      "category_id_end": 261,
+      "teaspeak_only": true,
+      "desc_en": "Power to see a playlist, and their songs",
+      "desc_es": "Poder para ver playlists"
+    },
+    {
+      "name": "b_client_custom_info_view",
+      "id": 268,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "View custom fields",
+      "desc_es": "Ver propiedades personalizadas de clientes"
+    },
+    {
+      "name": "b_client_info_view",
+      "id": 262,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve client information",
+      "desc_es": "Ver información detallada de los clientes"
+    },
+    {
+      "name": "b_client_music_channel_list",
+      "id": 269,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": true,
+      "desc_en": "List all music bots in the current channel",
+      "desc_es": "Ver los music bots de un canal"
+    },
+    {
+      "name": "b_client_music_server_list",
+      "id": 270,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": true,
+      "desc_en": "List all music bots on the sderver",
+      "desc_es": "Ver todos los music bots del servidor"
+    },
+    {
+      "name": "b_client_permissionoverview_own",
+      "id": 264,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve clients own permissions overview",
+      "desc_es": "Ver el resumen de permisos propio"
+    },
+    {
+      "name": "b_client_permissionoverview_view",
+      "id": 263,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve client permissions overview",
+      "desc_es": "Ver el resumen de permisos de cualquier cliente"
+    },
+    {
+      "name": "b_client_remoteaddress_view",
+      "id": 265,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "View client IP address and port",
+      "desc_es": "Ver la IP de los clientes"
+    },
+    {
+      "name": "b_virtualserver_channelclient_permission_list",
+      "id": 273,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "Allows the client to view all client channel permissions",
+      "desc_es": "Ver los permisos de cliente-en-canal del servidor"
+    },
+    {
+      "name": "b_virtualserver_client_permission_list",
+      "id": 274,
+      "kind": "bool",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "Allows the client to view all client permissions",
+      "desc_es": "Ver los permisos directos de clientes del servidor"
+    },
+    {
+      "name": "i_client_music_info",
+      "id": 271,
+      "kind": "int",
+      "category_id_end": 274,
+      "teaspeak_only": true,
+      "desc_en": "Permission to view music bot info",
+      "desc_es": "Poder para ver información de music bots"
+    },
+    {
+      "name": "i_client_music_needed_info",
+      "id": 272,
+      "kind": "int",
+      "category_id_end": 274,
+      "teaspeak_only": true,
+      "desc_en": "Required permission to view music bot info",
+      "desc_es": "Poder de información necesario del music bot"
+    },
+    {
+      "name": "i_client_needed_serverquery_view_power",
+      "id": 267,
+      "kind": "int",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "Needed ServerQuery view power",
+      "desc_es": "Poder de visualización necesario del cliente query"
+    },
+    {
+      "name": "i_client_serverquery_view_power",
+      "id": 266,
+      "kind": "int",
+      "category_id_end": 274,
+      "teaspeak_only": false,
+      "desc_en": "ServerQuery view power",
+      "desc_es": "Poder para ver clientes de ServerQuery"
+    },
+    {
+      "name": "b_client_ban_create",
+      "id": 291,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Add a ban",
+      "desc_es": "Banear clientes en este servidor"
+    },
+    {
+      "name": "b_client_ban_create_global",
+      "id": 292,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Allow to create global bans",
+      "desc_es": "Banear clientes en toda la instancia"
+    },
+    {
+      "name": "b_client_ban_delete",
+      "id": 299,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Delete bans",
+      "desc_es": "Borrar bans de este servidor"
+    },
+    {
+      "name": "b_client_ban_delete_global",
+      "id": 301,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Delete global bans",
+      "desc_es": "Borrar bans globales de la instancia"
+    },
+    {
+      "name": "b_client_ban_delete_own",
+      "id": 298,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Delete own bans",
+      "desc_es": "Borrar los bans creados por uno mismo"
+    },
+    {
+      "name": "b_client_ban_delete_own_global",
+      "id": 300,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Delete own global bans",
+      "desc_es": "Borrar los bans globales creados por uno mismo"
+    },
+    {
+      "name": "b_client_ban_edit",
+      "id": 296,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Allow to edit bans",
+      "desc_es": "Editar bans de este servidor"
+    },
+    {
+      "name": "b_client_ban_edit_global",
+      "id": 297,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Allow to edit global bans",
+      "desc_es": "Editar bans globales de la instancia"
+    },
+    {
+      "name": "b_client_ban_hwid",
+      "id": 295,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to ban a client hardware id",
+      "desc_es": "Banear por hwid (identidad de máquina)"
+    },
+    {
+      "name": "b_client_ban_ip",
+      "id": 294,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to ban a client by ip",
+      "desc_es": "Banear por IP"
+    },
+    {
+      "name": "b_client_ban_list",
+      "id": 288,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Show banlist",
+      "desc_es": "Ver los bans del servidor"
+    },
+    {
+      "name": "b_client_ban_list_global",
+      "id": 289,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Show banlist globaly",
+      "desc_es": "Ver los bans globales de la instancia"
+    },
+    {
+      "name": "b_client_ban_name",
+      "id": 293,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to ban a client by name",
+      "desc_es": "Banear por nombre de cliente"
+    },
+    {
+      "name": "b_client_ban_trigger_list",
+      "id": 290,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": true,
+      "desc_en": "Show trigger banlist",
+      "desc_es": "Ver la lista de bans automáticos por triggers"
+    },
+    {
+      "name": "b_client_complain_delete",
+      "id": 287,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Delete complains",
+      "desc_es": "Borrar quejas de cualquier cliente"
+    },
+    {
+      "name": "b_client_complain_delete_own",
+      "id": 286,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Delete own complains",
+      "desc_es": "Borrar las quejas que uno mismo envió"
+    },
+    {
+      "name": "b_client_complain_list",
+      "id": 285,
+      "kind": "bool",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Show complain list",
+      "desc_es": "Ver las quejas recibidas"
+    },
+    {
+      "name": "i_client_ban_max_bantime",
+      "id": 302,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Max bantime",
+      "desc_es": "Duración máxima de ban (segundos)"
+    },
+    {
+      "name": "i_client_ban_power",
+      "id": 279,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Client ban power",
+      "desc_es": "Poder para banear clientes"
+    },
+    {
+      "name": "i_client_complain_power",
+      "id": 283,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Complain power",
+      "desc_es": "Poder para presentar quejas (complains)"
+    },
+    {
+      "name": "i_client_kick_from_channel_power",
+      "id": 277,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Client kick power from channel",
+      "desc_es": "Poder para expulsar clientes del canal"
+    },
+    {
+      "name": "i_client_kick_from_server_power",
+      "id": 275,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Client kick power from server",
+      "desc_es": "Poder para expulsar clientes del servidor"
+    },
+    {
+      "name": "i_client_move_power",
+      "id": 281,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Client move power",
+      "desc_es": "Poder para mover clientes entre canales"
+    },
+    {
+      "name": "i_client_needed_ban_power",
+      "id": 280,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Needed client ban power",
+      "desc_es": "Poder de baneo necesario del cliente"
+    },
+    {
+      "name": "i_client_needed_complain_power",
+      "id": 284,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Needed complain power",
+      "desc_es": "Poder de quejas necesario del cliente"
+    },
+    {
+      "name": "i_client_needed_kick_from_channel_power",
+      "id": 278,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Needed client kick power from channel",
+      "desc_es": "Poder de expulsión de canal necesario del cliente"
+    },
+    {
+      "name": "i_client_needed_kick_from_server_power",
+      "id": 276,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Needed client kick power from server",
+      "desc_es": "Poder de expulsión necesario del cliente"
+    },
+    {
+      "name": "i_client_needed_move_power",
+      "id": 282,
+      "kind": "int",
+      "category_id_end": 302,
+      "teaspeak_only": false,
+      "desc_en": "Needed client move power",
+      "desc_es": "Poder de movimiento necesario del cliente"
+    },
+    {
+      "name": "b_client_channel_textmessage_send",
+      "id": 307,
+      "kind": "bool",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Send text messages to channel",
+      "desc_es": "Enviar mensajes al canal"
+    },
+    {
+      "name": "b_client_even_textmessage_send",
+      "id": 305,
+      "kind": "bool",
+      "category_id_end": 316,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to send text messages to himself",
+      "desc_es": "Enviarse mensajes de texto a sí mismo"
+    },
+    {
+      "name": "b_client_offline_textmessage_send",
+      "id": 308,
+      "kind": "bool",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Send offline messages to clients",
+      "desc_es": "Enviar mensajes offline"
+    },
+    {
+      "name": "b_client_server_textmessage_send",
+      "id": 306,
+      "kind": "bool",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Send text messages to virtual server",
+      "desc_es": "Enviar mensajes a todo el servidor"
+    },
+    {
+      "name": "b_client_set_flag_talker",
+      "id": 314,
+      "kind": "bool",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Set the talker flag for clients and allow them to speak",
+      "desc_es": "Conceder o quitar el flag de talker"
+    },
+    {
+      "name": "i_client_needed_poke_power",
+      "id": 312,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Needed client poke power",
+      "desc_es": "Poder de poke necesario del cliente"
+    },
+    {
+      "name": "i_client_needed_private_textmessage_power",
+      "id": 304,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Needed client private message power",
+      "desc_es": "Poder de mensajería privada necesario del cliente"
+    },
+    {
+      "name": "i_client_needed_talk_power",
+      "id": 310,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Needed client talk power",
+      "desc_es": "Poder de habla necesario del canal"
+    },
+    {
+      "name": "i_client_needed_whisper_power",
+      "id": 316,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Client needed whisper power",
+      "desc_es": "Poder de whisper necesario del cliente"
+    },
+    {
+      "name": "i_client_poke_max_clients",
+      "id": 313,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": true,
+      "desc_en": "Max amount of clients which could be poked at once",
+      "desc_es": "Límite de clientes a los que se puede pokear a la vez"
+    },
+    {
+      "name": "i_client_poke_power",
+      "id": 311,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Client poke power",
+      "desc_es": "Poder para hacer pokes"
+    },
+    {
+      "name": "i_client_private_textmessage_power",
+      "id": 303,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Client private message power",
+      "desc_es": "Poder para enviar mensajes privados"
+    },
+    {
+      "name": "i_client_talk_power",
+      "id": 309,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Client talk power",
+      "desc_es": "Poder de habla del cliente"
+    },
+    {
+      "name": "i_client_whisper_power",
+      "id": 315,
+      "kind": "int",
+      "category_id_end": 316,
+      "teaspeak_only": false,
+      "desc_en": "Client whisper power",
+      "desc_es": "Poder para hacer whisper (susurro)"
+    },
+    {
+      "name": "b_client_create_modify_serverquery_login",
+      "id": 330,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": false,
+      "desc_en": "Create or modify own ServerQuery account",
+      "desc_es": "Crear y editar cuentas de ServerQuery"
+    },
+    {
+      "name": "b_client_delete_dbproperties",
+      "id": 329,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": false,
+      "desc_en": "Delete a clients properties in the sql",
+      "desc_es": "Borrar propiedades de base de datos de clientes"
+    },
+    {
+      "name": "b_client_modify_dbproperties",
+      "id": 328,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": false,
+      "desc_en": "Edit a clients properties in the sql",
+      "desc_es": "Editar propiedades de base de datos de clientes"
+    },
+    {
+      "name": "b_client_modify_description",
+      "id": 323,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": false,
+      "desc_en": "Edit a clients description",
+      "desc_es": "Cambiar la descripción de otros clientes"
+    },
+    {
+      "name": "b_client_modify_own_description",
+      "id": 324,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": false,
+      "desc_en": "Allow client to edit own description",
+      "desc_es": "Cambiar la descripción propia"
+    },
+    {
+      "name": "b_client_query_change_own_password",
+      "id": 338,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Change a query accounts own password",
+      "desc_es": "Cambiar la contraseña de sus propias cuentas query"
+    },
+    {
+      "name": "b_client_query_change_password",
+      "id": 337,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Change a server query accounts password",
+      "desc_es": "Cambiar la contraseña de cuentas query de otros"
+    },
+    {
+      "name": "b_client_query_change_password_global",
+      "id": 339,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Change a global query accounts own password",
+      "desc_es": "Cambiar la contraseña de cuentas query globalmente"
+    },
+    {
+      "name": "b_client_query_create",
+      "id": 331,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Create a ServerQuery account for any user",
+      "desc_es": "Crear cuentas de ServerQuery de cualquier usuario"
+    },
+    {
+      "name": "b_client_query_create_own",
+      "id": 332,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Create your own ServerQuery account",
+      "desc_es": "Crear su propia cuenta de ServerQuery"
+    },
+    {
+      "name": "b_client_query_delete",
+      "id": 340,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Delete a query accounts password",
+      "desc_es": "Borrar cuentas de ServerQuery de otros"
+    },
+    {
+      "name": "b_client_query_delete_own",
+      "id": 341,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Delete own query accounts password",
+      "desc_es": "Borrar sus propias cuentas de ServerQuery"
+    },
+    {
+      "name": "b_client_query_list",
+      "id": 333,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "List all ServerQuery accounts",
+      "desc_es": "Listar todas las cuentas de ServerQuery"
+    },
+    {
+      "name": "b_client_query_list_own",
+      "id": 334,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "List all own ServerQuery accounts",
+      "desc_es": "Listar sus propias cuentas de ServerQuery"
+    },
+    {
+      "name": "b_client_query_rename",
+      "id": 335,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Rename a ServerQuery account",
+      "desc_es": "Renombrar cuentas de ServerQuery de otros"
+    },
+    {
+      "name": "b_client_query_rename_own",
+      "id": 336,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Rename the own ServerQuery account",
+      "desc_es": "Renombrar sus propias cuentas de ServerQuery"
+    },
+    {
+      "name": "b_client_use_bbcode_any",
+      "id": 325,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to use any bbcodes",
+      "desc_es": "Usar cualquier BBCode en mensajes"
+    },
+    {
+      "name": "b_client_use_bbcode_image",
+      "id": 327,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to use img bbcode",
+      "desc_es": "Usar BBCode de imágenes"
+    },
+    {
+      "name": "b_client_use_bbcode_url",
+      "id": 326,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Allows the client to use url bbcode",
+      "desc_es": "Usar BBCode de enlaces (url)"
+    },
+    {
+      "name": "b_video_camera",
+      "id": 318,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Client can show his video camera",
+      "desc_es": "Compartir su cámara (vídeo)"
+    },
+    {
+      "name": "b_video_screen",
+      "id": 317,
+      "kind": "bool",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "Client can show his screen",
+      "desc_es": "Compartir su pantalla (vídeo)"
+    },
+    {
+      "name": "i_video_max_camera_streams",
+      "id": 322,
+      "kind": "int",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "The maximal number of camera streams a client can simultaneously receive",
+      "desc_es": "Límite de streams de cámara"
+    },
+    {
+      "name": "i_video_max_kbps",
+      "id": 319,
+      "kind": "int",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "The maximal bandwidth used by the client to transmit video",
+      "desc_es": "Ancho de banda máximo de vídeo (kbps)"
+    },
+    {
+      "name": "i_video_max_screen_streams",
+      "id": 321,
+      "kind": "int",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "The maximal number of video streams a client can simultaneously receive",
+      "desc_es": "Límite de streams de pantalla"
+    },
+    {
+      "name": "i_video_max_streams",
+      "id": 320,
+      "kind": "int",
+      "category_id_end": 341,
+      "teaspeak_only": true,
+      "desc_en": "The maximal number of streams a client can simultaneously receive",
+      "desc_es": "Límite total de streams de vídeo"
+    },
+    {
+      "name": "b_ft_ignore_password",
+      "id": 342,
+      "kind": "bool",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Browse files without channel password",
+      "desc_es": "Transferir archivos de canales con contraseña sin conocerla"
+    },
+    {
+      "name": "b_ft_transfer_list",
+      "id": 343,
+      "kind": "bool",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Retrieve list of running filetransfers",
+      "desc_es": "Ver la lista de transferencias activas"
+    },
+    {
+      "name": "i_ft_directory_create_power",
+      "id": 354,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Create directory power",
+      "desc_es": "Poder para crear directorios"
+    },
+    {
+      "name": "i_ft_file_browse_power",
+      "id": 352,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "File browse power",
+      "desc_es": "Poder para explorar los archivos de los canales"
+    },
+    {
+      "name": "i_ft_file_delete_power",
+      "id": 348,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "File delete power",
+      "desc_es": "Poder para borrar archivos"
+    },
+    {
+      "name": "i_ft_file_download_power",
+      "id": 346,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "File download power",
+      "desc_es": "Poder para descargar archivos"
+    },
+    {
+      "name": "i_ft_file_rename_power",
+      "id": 350,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "File rename power",
+      "desc_es": "Poder para renombrar archivos"
+    },
+    {
+      "name": "i_ft_file_upload_power",
+      "id": 344,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "File upload power",
+      "desc_es": "Poder para subir archivos"
+    },
+    {
+      "name": "i_ft_max_bandwidth_download",
+      "id": 358,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": true,
+      "desc_en": "Maximal download bandwidth allowed for the client",
+      "desc_es": "Ancho de banda máximo de descarga"
+    },
+    {
+      "name": "i_ft_max_bandwidth_upload",
+      "id": 359,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": true,
+      "desc_en": "Maximal download bandwidth allowed for the client",
+      "desc_es": "Ancho de banda máximo de subida"
+    },
+    {
+      "name": "i_ft_needed_directory_create_power",
+      "id": 355,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Needed create directory power",
+      "desc_es": "Poder de creación de directorios necesario del canal"
+    },
+    {
+      "name": "i_ft_needed_file_browse_power",
+      "id": 353,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Needed file browse power",
+      "desc_es": "Poder de exploración necesario del canal"
+    },
+    {
+      "name": "i_ft_needed_file_delete_power",
+      "id": 349,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Needed file delete power",
+      "desc_es": "Poder de borrado necesario del canal"
+    },
+    {
+      "name": "i_ft_needed_file_download_power",
+      "id": 347,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Needed file download power",
+      "desc_es": "Poder de descarga necesario del canal"
+    },
+    {
+      "name": "i_ft_needed_file_rename_power",
+      "id": 351,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Needed file rename power",
+      "desc_es": "Poder de renombrado necesario del canal"
+    },
+    {
+      "name": "i_ft_needed_file_upload_power",
+      "id": 345,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Needed file upload power",
+      "desc_es": "Poder de subida necesario del canal"
+    },
+    {
+      "name": "i_ft_quota_mb_download_per_client",
+      "id": 356,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Download quota per client in MByte",
+      "desc_es": "Cuota de descarga por cliente (MB)"
+    },
+    {
+      "name": "i_ft_quota_mb_upload_per_client",
+      "id": 357,
+      "kind": "int",
+      "category_id_end": 359,
+      "teaspeak_only": false,
+      "desc_en": "Upload quota per client in MByte",
+      "desc_es": "Cuota de subida por cliente (MB)"
+    }
+  ]
+}

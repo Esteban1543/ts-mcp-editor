@@ -1,0 +1,50 @@
+# Plantilla «Clan» incluida con el Bot Edicion (plan 3.7).
+# La más pequeña de las tres incluidas: un servidor de clan con su sala
+# principal, una zona de oficiales con contraseña y una de reclutas, más los
+# dos rangos básicos como grupos de servidor.
+#
+# En modo exact el canal por defecto del servidor y su subtree SIEMPRE
+# sobreviven (regla G1). El schema completo está documentado en
+# `template_apply` y en crates/bed-core/src/templates.rs.
+
+[template]
+name = "Clan server"
+description_en = "Small clan layout: a clan hall, an officers' room with password, a recruits' room, and Officer/Recruit server groups."
+description_es = "Estructura de clan compacta: sala del clan, sala de oficiales con contraseña, sala de reclutas y grupos de servidor Oficial y Recluta."
+
+# ---- Canales ---------------------------------------------------------------
+
+[[channel]]
+path = "Sala del clan"
+topic = "Nuestro clan — reuniones y quedadas"
+permanent = true
+
+[[channel]]
+path = "Sala del clan/Oficiales"
+topic = "Solo oficiales"
+password = "cambia-esta-clave"
+permanent = true
+
+[[channel]]
+path = "Sala del clan/Reclutas"
+topic = "Reclutamiento"
+permanent = true
+
+# ---- Grupos de servidor (nivel 1) ------------------------------------------
+
+[[server_group]]
+name = "Oficial"
+type_ = 1
+perms = { b_channel_create_temporary = 1, i_channel_max_depth = 2, i_client_talk_power = 15 }
+
+[[server_group]]
+name = "Recluta"
+type_ = 1
+perms = { b_channel_join_permanent = 1, i_client_talk_power = 5 }
+
+# ---- Miembros (intención; se resuelven al planificar) ----------------------
+# Ejemplo (descomenta y ajusta el nickname real):
+#
+# [[member]]
+# group = "Oficial"
+# nickname = "Alicia"

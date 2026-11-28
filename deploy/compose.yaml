@@ -1,0 +1,74 @@
+# Bot Edicion — paquete de entrega (plan D16/D17, tarea 6.1; 0.4.0).
+#
+# Arranque (desde 0.4.0):
+#   1) docker load -i bot-edicion-<versión>-image.tar.gz
+#   2) cp .env.example .env && chmod 600 .env   ← OBLIGATORIO: el .env es
+#      `required: true` desde 0.4.0 porque BOT_EDICION_HTTP_TOKEN (key
+#      Bearer, >= 32 chars) es OBLIGATORIA — sin ella el servidor NO
+#      arranca. Genera la tuya con `openssl rand -hex 32`.
+#   3) docker compose up -d
+#   4) Enrola el primer servidor DESDE TU CLIENTE MCP con la tool
+#      server_connect {"host":…, "port":…, "privilege_key":…} (o por CLI:
+#      docker compose run --rm -it bot-edicion enroll …).
+# El primer arranque crea ./data (master.key, identidad, perfiles).
+#
+# Cliente MCP: envía SIEMPRE `Authorization: Bearer <tu key>`.
+# * Sin proxy: el puerto sólo se publica en loopback del host (IP de
+#   publicación BOT_EDICION_BIND_IP, default 127.0.0.1) → URL
+#   http://127.0.0.1:<puerto>/mcp.
+# * Con BOT_EDICION_HTTPS_ONLY=true: tu proxy reverse termina el TLS y debe
+#   enviar `X-Forwarded-Proto: https` (nginx: `proxy_set_header
+#   X-Forwarded-Proto $scheme;`; Caddy y Cloudflare la envían solos) desde
+#   una IP de BOT_EDICION_TRUSTED_PROXIES → el cliente usa la URL pública
+#   https://…/mcp. El bot NO hace TLS. Ver deploy/README.md.
+# Tras 60 s sin uso (BOT_EDICION_IDLE_SECS, 0 = nunca) el bot se sale del
+# TS3 solo; cualquier tool reconecta automáticamente.
+services:
+  bot-edicion:
+    # El tag debe coincidir con la imagen cargada (`docker images bot-edicion`);
+    # `cargo xtask dist` ya lo fija a la versión del paquete que entrega.
+    image: bot-edicion:0.1.0
+    # Sobrevive a reinicios del host, pero respeta un `docker compose stop`.
+    restart: unless-stopped
+    # IP del host:puerto de publicación desde el .env (BOT_EDICION_BIND_IP
+    # es SOLO del compose —el binario NUNCA la lee—; default 127.0.0.1 =
+    # sólo loopback, que es la frontera cuando no hay proxy). El puerto es
+    # BOT_EDICION_PORT en host Y contenedor.
+    ports:
+      - "${BOT_EDICION_BIND_IP:-127.0.0.1}:${BOT_EDICION_PORT:-8765}:${BOT_EDICION_PORT:-8765}"
+    volumes:
+      # Identidad cifrada + perfiles + auditoría (D18): lo ÚNICO escribible.
+      # Crea la carpeta antes del primer up en Linux si tu usuario no es root:
+      #   mkdir -p data && chown 65532:65532 data
+      - ./data:/data
+    env_file:
+      # OBLIGATORIO desde 0.4.0 (required: true): el servicio NO arranca sin
+      # .env porque BOT_EDICION_HTTP_TOKEN es la key Bearer obligatoria del
+      # endpoint MCP. `health` (healthcheck) lee de aquí el Bearer que envía
+      # y, si BOT_EDICION_HTTPS_ONLY=true, la cabecera X-Forwarded-Proto.
+      - path: .env
+        required: true
+    # El binario resuelve su bind SOLO (0.4.0): sin `--bind` escucha en
+    # 0.0.0.0:$BOT_EDICION_PORT dentro del contenedor (necesario para que el
+    # mapeo de arriba lo alcance; hacia el host limita la IP de publicación).
+    command: ["serve"]
+    # D17: filesystem de sólo lectura salvo /data; sin capabilities; sin
+    # escalada de privilegios; init recoge zombies.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    healthcheck:
+      # `health` (tarea 6.1) exige un 200 con resultado JSON-RPC. 0.4.0:
+      # envía el Bearer de BOT_EDICION_HTTP_TOKEN (obligatoria) y, con
+      # BOT_EDICION_HTTPS_ONLY=true, la cabecera X-Forwarded-Proto: https
+      # (corre desde el loopback del contenedor: IP de confianza del
+      # default). Conexión rechazada o timeout → exit 1 → unhealthy (y
+      # restart: unless-stopped lo re-levanta).
+      test: ["CMD", "/bot-edicion", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

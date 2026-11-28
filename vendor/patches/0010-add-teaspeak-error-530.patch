@@ -1,0 +1,31 @@
+# Add the TeaSpeak-specific error code for the per-IP join attempt rate limit.
+#
+# TeaSpeak 1.5.6 extends the TS3 error range with codes unknown to the
+# tsdeclarations enum (tsproto_types::errors::Error). An unknown `id=` makes
+# ts_bookkeeping fail to parse the whole `error` command, so tsclientlib
+# drops it. On connection rejects the caller cannot see the typed error at
+# all: the pending init times out and surfaces as a misleading
+# `ConnectFailed [InitserverTimeout]` instead of the server's answer.
+#
+# Evidence (live, task 1.3 against the local TeaSpeak 1.5.6 fixture): after
+# several rapid successive connections from one IP the handshake is answered
+# with
+#   error id=530 msg=client\shas\sreached\shis\sjoin\sattempt\slimit
+# The name and message match the error table of the server binary itself
+# (`client_join_rate_limit_reached` / "client has reached his join attempt
+# limit"). 0x0212 is free in TeamSpeak 3 (the client range in this CSV stops
+# at 0x0210 client_not_subscribed and jumps to 0x0300 channel_*). More
+# TeaSpeak codes can be appended here as they are discovered (same
+# evidence-driven pattern, see patch 0007). NOTE: the CSV has no comment
+# syntax (csv::Reader parses every line as a record) — only add data rows.
+diff -ruN a/utils/tsproto-structs/declarations/Errors.csv b/utils/tsproto-structs/declarations/Errors.csv
+--- a/utils/tsproto-structs/declarations/Errors.csv	2026-11-25 22:44:17.421566569 -0500
++++ b/utils/tsproto-structs/declarations/Errors.csv	2026-11-25 22:44:17.432243232 -0500
+@@ -25,6 +25,7 @@
+ client_cannot_verify_now,can not verify client at this moment,0x020e
+ client_login_not_permitted,client is not permitted to log in,0x020f
+ client_not_subscribed,client is not subscribed to the channel,0x0210
++client_join_rate_limit_reached,client has reached his join attempt limit,0x0212
+ channel_invalid_id,invalid channelID,0x0300
+ channel_protocol_limit_reached,max channels protocol limit reached,0x0301
+ channel_already_in,already member of channel,0x0302

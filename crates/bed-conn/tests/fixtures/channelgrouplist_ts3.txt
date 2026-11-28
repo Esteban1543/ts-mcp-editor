@@ -1,0 +1,4 @@
+# fixture: channelgrouplist · mode: ts3 · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+notifychannelgrouplist cgid=6 type=0 name=Channel\sAdmin sortid=0 savedb=1 namemode=0 iconid=100 n_modifyp=75 n_member_addp=50 n_member_removep=50|cgid=7 type=0 name=Operator sortid=0 savedb=1 namemode=0 iconid=200 n_modifyp=75 n_member_addp=30 n_member_removep=30|cgid=8 type=0 name=Guest sortid=0 savedb=0 namemode=0 iconid=0 n_modifyp=75 n_member_addp=0 n_member_removep=0|cgid=12 type=1 name=Channel\sAdmin sortid=0 savedb=1 namemode=0 iconid=100 n_modifyp=75 n_member_addp=50 n_member_removep=50|cgid=13 type=1 name=Operator sortid=0 savedb=1 namemode=0 iconid=200 n_modifyp=75 n_member_addp=30 n_member_removep=30|cgid=14 type=1 name=Guest sortid=0 savedb=0 namemode=0 iconid=0 n_modifyp=75 n_member_addp=0 n_member_removep=0
+error id=0 msg=ok return_code=13

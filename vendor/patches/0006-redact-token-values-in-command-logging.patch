@@ -1,0 +1,75 @@
+# Redact privilege-key values in command logging.
+#
+# `privilegekeyuse token=<secret>` (and `token=…` in any other command, e.g.
+# `tokenuse`, `privilegekeydelete`) would otherwise be written verbatim to the
+# tracing log (tsclientlib ConnectOptions::log_commands / log_packets). The
+# Bot Edicion plan (D7) forbids privilege keys in logs, so the command logger
+# redacts the value of every `token=` argument before logging, both for raw
+# command strings and for Debug-formatted packet strings (which quote the
+# command content with `"`; TS3-escaped values never contain a literal space
+# or `|`, so splitting on those is exact).
+# `log_udp_packets` (raw hex dump) is NOT redacted: keep it disabled for
+# connections that carry tokens.
+diff -ruN a/tsproto/src/log.rs b/tsproto/src/log.rs
+--- a/tsproto/src/log.rs	2026-11-25 16:50:47.578775358 -0500
++++ b/tsproto/src/log.rs	2026-11-25 16:50:50.674077508 -0500
+@@ -38,20 +38,56 @@
+ 	// packet.header.c_id is not set for newly created packets so we cannot
+ 	// detect if a packet is incoming or not.
+ 	let _span = prepare_span(is_client, incoming).entered();
+-	debug!(content = ?packet, "Packet");
++	// Redact privilege keys before logging (Bot Edicion D7).
++	let content = redact_command(&format!("{packet:?}"));
++	debug!(content = %content, "Packet");
+ }
+
+ pub fn log_command(is_client: bool, incoming: bool, p_type: PacketType, cmd: &str) {
+ 	// packet.header.c_id is not set for newly created packets so we cannot
+ 	// detect if a packet is incoming or not.
+ 	let _span = prepare_span(is_client, incoming).entered();
++	// Redact privilege keys before logging (Bot Edicion D7).
++	let cmd = redact_command(cmd);
+ 	if p_type == PacketType::Command {
+-		debug!(content = cmd, "Command");
++		debug!(content = %cmd, "Command");
+ 	} else {
+-		debug!(content = cmd, "CommandLow");
++		debug!(content = %cmd, "CommandLow");
+ 	}
+ }
+
++/// Redact the value of every `token=…` argument in a logged command.
++///
++/// `privilegekeyuse token=<secret>` (and `token=…` in any other command)
++/// must never reach the logs. This works on raw command strings and on
++/// `Debug`-formatted packet strings (which quote the command content with
++/// `"`): TS3-escaped values never contain a literal space or `|`, arguments
++/// are separated by spaces and command parts by `|`, so splitting on those
++/// is exact. `log_udp_packets` (raw hex dump) is not redacted: keep it
++/// disabled for connections that carry tokens.
++fn redact_command(cmd: &str) -> String {
++	let mut out = String::with_capacity(cmd.len());
++	for chunk in cmd.split_inclusive([' ', '|']) {
++		let (arg, sep) = match chunk.find([' ', '|']) {
++			Some(i) => (&chunk[..i], &chunk[i..]),
++			None => (chunk, ""),
++		};
++		match arg.strip_prefix("token=") {
++			// The value ends at the first character that cannot be part of
++			// it: the closing quote of a Debug string or the end of the
++			// argument.
++			Some(rest) if !rest.is_empty() => {
++				let value_len = rest.find('"').unwrap_or(rest.len());
++				out.push_str("token=<redacted>");
++				out.push_str(&rest[value_len..]);
++			}
++			_ => out.push_str(arg),
++		}
++		out.push_str(sep);
++	}
++	out
++}
++
+ /// Print the content of all packets
+ ///
+ /// 0 - Print commands

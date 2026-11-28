@@ -1,0 +1,53 @@
+[package]
+name = "bot-edicion"
+description = "CLI + servidor MCP del Bot Edicion"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Tests EN VIVO contra el fixture TeaSpeak local (tarea 1.6), con token FRESCO:
+#   host: scripts/ts-reset.sh
+#   dev:  docker compose -f compose.dev.yaml run --rm \
+#           -e BOT_EDICION_PRIVILEGE_KEY="<token>" dev \
+#           cargo test -p bot-edicion --features live -- --test-threads=1
+live = []
+
+# Dependencias de la FASE 1 (perfiles 1.5 + CLI 1.6). Las tareas paralelas
+# NO editan este archivo; si falta algo, se reporta al orquestador.
+[dependencies]
+bed-conn = { path = "../bed-conn" }
+bed-core = { path = "../bed-core" }
+clap = { version = "4", features = ["derive"] }
+# 0.3.0 (T2): passphrase aleatoria de master.key en data::master_key_resolved
+# (32 bytes → hex; autorizado expresamente por el orquestador, ya estaba en
+# Cargo.lock como transitiva).
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "0.8"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tracing = "0.1"
+# FASE 5 (D2): SDK oficial MCP. server = macros de tools; transport-io =
+# stdio; transport-streamable-http-server = HTTP local 127.0.0.1:8765.
+rmcp = { version = "3.11", features = ["server", "transport-io", "transport-streamable-http-server"] }
+
+[dev-dependencies]
+# Tests de la CLI (offline por defecto; los live van tras --features live).
+assert_cmd = "2"
+predicates = "3"
+# Tarea 5.1: tests in-process del servidor MCP — cliente rmcp sobre
+# transporte en memoria (duplex). La feature "client" SÓLO existe para
+# tests: el binario en producción no la usa (el despacho HTTP del servidor
+# no la necesita). "transport-io" (ya activa en prod) aporta io-util/net.
+rmcp = { version = "3.11", features = ["client", "transport-io"] }
+# duplex + TcpStream para los tests de transporte; test-util = reloj pausado
+# (#[tokio::test(start_paused = true)]) para el watcher de inactividad.
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "macros", "time", "sync", "signal", "test-util"] }

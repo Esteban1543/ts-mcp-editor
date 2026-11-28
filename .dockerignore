@@ -1,0 +1,9 @@
+# Build context = raíz del proyecto. Excluye generados, datos y secretos
+# (.env de dev y deploy/.env de producción, 0.4.0).
+target/
+.cache/
+.data/
+.backups/
+dist/
+.env
+deploy/.env

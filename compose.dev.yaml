@@ -1,0 +1,79 @@
+# Entorno de desarrollo (plan D13/D14): nada se instala en el host salvo Docker;
+# todo lo generado queda dentro de la carpeta del proyecto.
+# Uso: docker compose -f compose.dev.yaml run --rm dev <cmd>
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+    image: teaspeak-editor-dev:latest
+    volumes:
+      - .:/work
+    working_dir: /work
+    environment:
+      # Cache de cargo dentro del proyecto (D14) para no ensuciar el HOME del contenedor.
+      CARGO_HOME: /work/.cache/cargo
+    # UID/GID del usuario del host, para que los archivos generados no queden con root.
+    user: "1000:1000"
+    env_file:
+      - .env
+    # El comando real siempre llega por `run`; este default es inofensivo.
+    command: sh -c "echo 'dev container ready'; sleep infinity"
+
+  # Servidor TeaSpeak local para pruebas (plan D15, tarea 0.0b).
+  # Sin puertos publicados al host: el contenedor dev lo alcanza como
+  # `teaspeak:9987` (UDP) por la red interna de compose.
+  teaspeak:
+    build:
+      context: .
+      dockerfile: docker/teaspeak/Dockerfile
+    image: teaspeak-editor-teaspeak:latest
+    volumes:
+      # Estado mutable 100% bajo /data (D14). Crear ./.data/teaspeak con el
+      # usuario del host ANTES del primer `up` (los scripts ts-* lo garantizan),
+      # si no Docker la crearía con root.
+      - ./.data/teaspeak:/data
+    # UID/GID del usuario del host: ningún fichero root bajo el proyecto.
+    user: "1000:1000"
+    # Fixture de dev: nunca se reinicia sola (ts-reset.sh la gestiona).
+    restart: "no"
+    # Tarea 6.1 (smoke de la imagen de entrega): publica la voz SOLO en
+    # loopback del host para que el contenedor bot-edicion del smoke la
+    # alcance como host.docker.internal:9987 (host-gateway). La red interna
+    # de compose sigue siendo el camino principal (`teaspeak:9987`).
+    # La segunda entrada es la desviación mínima para que funcione: en Docker
+    # Engine Linux un puerto publicado SÓLO en 127.0.0.1 NO es alcanzable vía
+    # host-gateway (172.17.0.1 = gateway de docker0 en el host, sin ruta a la
+    # LAN); probado: echo UDP host↔contenedor responde por 172.17.0.1 y no por
+    # 127.0.0.1.
+    ports:
+      - "127.0.0.1:9987:9987/udp"
+      - "172.17.0.1:9987:9987/udp"
+
+  # Bot Edicion sobre la IMAGEN DE PRODUCCIÓN (tarea 6.1, mismo binario que
+  # recibe el comprador, D17). La construye el host (el dev container no tiene
+  # docker): docker build -f docker/Dockerfile -t bot-edicion:dev .
+  # Sin puertos al host: el contenedor dev lo alcanza como `bot-edicion:8765`
+  # (lo usan los tests e2e_http de la FASE 7).
+  bot-edicion:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: bot-edicion:dev
+    # 0.4.0: sin `--bind` — el binario escucha en 0.0.0.0:$BOT_EDICION_PORT
+    # (de .env; default 8765), alcanzable por la red compose como
+    # `bot-edicion:8765`. /data viene fijo por la ENV de la imagen
+    # (BOT_EDICION_DATA_DIR). Perfil explícito: pre-selecciona el perfil
+    # activo (con varios enrolados es lo cómodo; sin --profile el servidor
+    # arranca igual y la IA elige perfil con server_connect).
+    command: ["serve", "--profile", "local"]
+    volumes:
+      - ./.data/bot-edicion:/data
+    env_file:
+      - .env
+    # UID/GID del host (D14): el volumen montado es del usuario 1000 y el
+    # usuario por defecto de la imagen (65532) no podría escribir en él.
+    user: "1000:1000"
+    depends_on:
+      - teaspeak
+    restart: "no"

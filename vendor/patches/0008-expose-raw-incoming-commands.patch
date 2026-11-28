@@ -1,0 +1,170 @@
+# Expose raw incoming commands as StreamItem::RawCommand (opt-in), and
+# keep the server's refusal message in Error::ConnectTs.
+#
+# TeaSpeak 1.5.6 answers some client commands with wire formats the
+# TeamSpeak 3 declarations cannot parse, so tsclientlib silently drops
+# them (patch 0005 only stops the warning):
+#   - notifypermissionlist arrives as MANY separate commands; every part
+#     with only permname/permdesc lacks the required group_id_end and
+#     fails parsing (evidence: task 0.4, teaspeak mode).
+#   - clientinfo is answered as notifyclientinfo with values the parser
+#     rejects (task 0.3 finding).
+#   - plain responses like `cid=16` (channelcreate) or `version ...` have
+#     no declaration at all.
+# The Bot Edicion plan needs the exact bytes for the capability matrix
+# (docs/capabilities.md), the live permission lists (data/live/) and the
+# raw fixtures for Fase 1/2, so tsclientlib gains an opt-in
+# ConnectOptions::raw_command_events(bool): when enabled, every incoming
+# command packet is emitted as StreamItem::RawCommand(content) BEFORE
+# parsing (and before the parsed message event of the same packet).
+# The content is NOT redacted: the caller must redact tokens/UIDs/IPs
+# before persisting it (tsproto's log redaction of patch 0006 only
+# applies to the tracing log, not to this event).
+#
+# The sync wrapper (tsclientlib/src/sync.rs) drops RawCommand events
+# (async-only feature).
+#
+# Error::ConnectTs now carries the `msg=` of the server's `error` command
+# when the server refuses the connection during the handshake (e.g. the
+# per-IP connection limit of task 0.4/K): without it, callers only see
+# the error code and lose the exact wire message.
+diff -ruN a/tsclientlib/src/lib.rs b/tsclientlib/src/lib.rs
+--- a/tsclientlib/src/lib.rs	2026-11-25 17:15:42.061348849 -0500
++++ b/tsclientlib/src/lib.rs	2026-11-25 17:19:33.787520723 -0500
+@@ -96,8 +96,13 @@
+ 	/// The connection was destroyed.
+ 	#[error("Connection does not exist anymore")]
+ 	ConnectionGone,
+-	#[error("Server refused connection: {0}")]
+-	ConnectTs(#[source] tsproto_types::errors::Error),
++	#[error("Server refused connection: {id:?} ({message})")]
++	ConnectTs {
++		id: tsproto_types::errors::Error,
++		/// The `msg=` content of the server's `error` command, if it was
++		/// readable (TeaSpeak compatibility).
++		message: String,
++	},
+ 	#[error("File transfer failed: {0}")]
+ 	FiletransferIo(#[source] std::io::Error),
+ 	#[error("Failed to create identity: {0}")]
+@@ -254,6 +259,18 @@
+ 	NetworkStatsUpdated,
+ 	/// A change related to audio.
+ 	AudioChange(AudioEvent),
++	/// The raw content of an incoming command packet (TeaSpeak compatibility).
++	///
++	/// TeaSpeak responses and notifications sometimes cannot be parsed by the
++	/// TeamSpeak 3 declarations, e.g. `notifypermissionlist` parts without the
++	/// required `group_id_end`, `notifyclientinfo` with unexpected field
++	/// values, or server-specific notifications. This event exposes the raw
++	/// command string so callers can parse it themselves. It is emitted for
++	/// every incoming command packet (before any parsing) and requires
++	/// [`ConnectOptions::raw_command_events`] to be enabled. The content is
++	/// NOT redacted: callers must apply their own redaction before logging or
++	/// persisting it.
++	RawCommand(String),
+ }
+ 
+ /// The `Connection` is the main interaction point with this library.
+@@ -393,6 +410,7 @@
+ 			log_packets: false,
+ 			log_udp_packets: false,
+ 			teaspeak_client: false,
++			raw_command_events: false,
+ 		}
+ 	}
+ 
+@@ -462,7 +480,7 @@
+ 			let addr = addr.map_err(|e| Error::ResolveAddress(Box::new(e)))?;
+ 			match Self::connect_to(&options, addr).await {
+ 				Ok(res) => return Ok(res),
+-				Err(e @ Error::IdentityLevel(_)) | Err(e @ Error::ConnectTs(_)) => {
++				Err(e @ Error::IdentityLevel(_)) | Err(e @ Error::ConnectTs { .. }) => {
+ 					// Either increase identity level or the server refused us
+ 					return Err(e);
+ 				}
+@@ -597,7 +615,13 @@
+ 							return Err(Error::IdentityLevel(needed));
+ 						}
+ 					}
+-					return Err(Error::ConnectTs(e.id));
++					// TeaSpeak compatibility: keep the server's message so
++					// callers can report the exact refusal (e.g. connection
++					// limits) instead of only the error code.
++					return Err(Error::ConnectTs {
++						id: e.id,
++						message: e.message.clone(),
++					});
+ 				}
+ 				Ok(InMessage::InitServer(initserver)) => {
+ 					let public_key = {
+@@ -1344,6 +1368,15 @@
+ 		&mut self, book: &mut data::Connection, stream_items: &mut VecDeque<Result<StreamItem>>,
+ 		options: &mut ConnectOptions, cmd: InCommandBuf,
+ 	) -> Option<TemporaryDisconnectReason> {
++		// TeaSpeak compatibility: expose the raw command content before
++		// parsing, so callers can handle responses that the TeamSpeak 3
++		// declarations cannot parse. Emitted first so callers see the raw
++		// command before the parsed message events for the same packet.
++		if options.raw_command_events {
++			stream_items.push_back(Ok(StreamItem::RawCommand(
++				String::from_utf8_lossy(cmd.data().packet().content()).into_owned(),
++			)));
++		}
+ 		let msg = match InMessage::new(cmd.data().packet().header(), cmd.data().packet().content())
+ 		{
+ 			Ok(r) => r,
+@@ -1719,6 +1752,9 @@
+ 	/// TeaSpeak compatibility: send the `-teaspeak` flag in
+ 	/// `clientinitiv` to identify as a TeaSpeak client.
+ 	teaspeak_client: bool,
++	/// TeaSpeak compatibility: emit a `StreamItem::RawCommand` event for
++	/// every incoming command packet, before parsing it.
++	raw_command_events: bool,
+ }
+ 
+ impl ConnectOptions {
+@@ -2030,6 +2066,22 @@
+ 		self
+ 	}
+ 
++	/// Emit a `StreamItem::RawCommand` event for every incoming command
++	/// packet (TeaSpeak compatibility).
++	///
++	/// The event carries the raw command string before any parsing, so
++	/// callers can handle responses and notifications that the TeamSpeak 3
++	/// declarations cannot parse (unknown commands, missing required
++	/// fields, unexpected values). The content is not redacted.
++	///
++	/// # Default
++	/// `false`
++	#[inline]
++	pub fn raw_command_events(mut self, raw_command_events: bool) -> Self {
++		self.raw_command_events = raw_command_events;
++		self
++	}
++
+ 	#[inline]
+ 	pub fn get_address(&self) -> &ServerAddress { &self.address }
+ 	#[inline]
+@@ -2070,4 +2122,6 @@
+ 	pub fn get_log_udp_packets(&self) -> bool { self.log_udp_packets }
+ 	#[inline]
+ 	pub fn get_teaspeak_client(&self) -> bool { self.teaspeak_client }
++	#[inline]
++	pub fn get_raw_command_events(&self) -> bool { self.raw_command_events }
+ }
+diff -ruN a/tsclientlib/src/sync.rs b/tsclientlib/src/sync.rs
+--- a/tsclientlib/src/sync.rs	2026-11-25 17:15:42.061479835 -0500
++++ b/tsclientlib/src/sync.rs	2026-11-25 17:20:57.267497093 -0500
+@@ -281,6 +281,10 @@
+ 						}
+ 						StreamItem::NetworkStatsUpdated => SyncStreamItem::NetworkStatsUpdated,
+ 						StreamItem::AudioChange(change) => SyncStreamItem::AudioChange(change),
++						// Raw command capture is only useful for async
++						// consumers that parse the wire themselves; the sync
++						// wrapper drops it (same as untracked message results).
++						StreamItem::RawCommand(_) => continue,
+ 					})),
+ 					Some(Err(e)) => Some(Err(e)),
+ 					None => {

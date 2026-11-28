@@ -1,0 +1,65 @@
+# NOTICE — atribuciones de terceros del Bot Edicion
+
+Producto comercial. Este fichero acredita el software de terceros incluido o
+derivado en la entrega, junto con `vendor/README.md` (qué es fuente y qué es
+generado). El código propio del proyecto se distribuye como `MIT OR
+Apache-2.0` (ver `Cargo.toml` del workspace).
+
+## 1. tsclientlib (fork vendido)
+
+- **Proyecto:** [ReSpeak/tsclientlib](https://github.com/ReSpeak/tsclientlib)
+- **Revisión usada:** commit
+  `ee3bc6f45a7137db7793ba5593a321df400d53e5` (fijado en `vendor/VENDOR.lock`,
+  tarball verificado por SHA-256).
+- **Licencia:** MIT OR Apache-2.0. Copia de ambos textos en
+  `vendor/tsclientlib/LICENSE-MIT` y `vendor/tsclientlib/LICENSE-APACHE`
+  (Copyright (c) 2017-2020 tsclientlib contributors, y el texto Apache-2.0
+  completo).
+- **Naturaleza del uso:** fork mantenido por este proyecto como **parches sobre
+  el commit upstream fijado** (sin git). La fuente de la verdad del fork es
+  `vendor/patches/*.patch` + `vendor/VENDOR.lock`; el árbol
+  `vendor/tsclientlib/` es generado por `cargo xtask vendor` (ver
+  `PATCHES.md` para el detalle de cada parche). Los parches heredan la misma
+  licencia dual del proyecto upstream.
+
+## 2. tsdeclarations (datos embebidos en el fork)
+
+- **Proyecto:** [ReSpeak/tsdeclarations](https://github.com/ReSpeak/tsdeclarations)
+- **Revisión usada:** commit
+  `83cb8a94b65021bb8ec4beb339e5bfbdd93df60f` (el submódulo fijado por el
+  commit upstream de arriba).
+- **Licencia:** MIT OR Apache-2.0 (misma licencia dual que tsclientlib;
+  textos de licencia del submódulo verificados al capturar los datos).
+- **Qué se incluye:** los 8 ficheros de declaraciones bajo
+  `vendor/tsclientlib/utils/tsproto-structs/declarations/` (`Book.toml`,
+  `BookToMessages.toml`, `Enums.toml`, `Errors.csv`, `Messages.toml`,
+  `MessagesToBook.toml`, `Permissions.csv`, `Versions.csv`), añadidos por el
+  parche `0001-add-tsdeclarations-data.patch`. Son datos de declaraciones del
+  protocolo (estructuras de comandos, enums, tabla de errores y permisos), sin
+  contenido ejecutable propio.
+
+## 3. TeaWeb (solo consulta; NADA copiado)
+
+Los ficheros de [ReSpeak/TeaWeb](https://github.com/ReSpeak/TeaWeb)
+(Mozilla Public License 2.0) se consultaron **en modo solo lectura** durante la
+Fase 0 para confirmar hechos del protocolo de TeaSpeak (nombres de comandos del
+handshake de login, formato de argumentos). **No se copió código ni texto**
+de TeaWeb al fork ni al proyecto (decisión D22 del plan); los hechos de
+protocolo resultantes están re-implementados en los parches 0003/0004 y
+documentados en `vendor/PATCHES.md`. MPL-2.0 está permitida en `deny.toml`,
+aunque no hay ninguna obra derivada de TeaWeb en la entrega.
+
+## 4. Binarios del servidor TeaSpeak
+
+El servidor TeaSpeak es software **cerrado** y sus binarios **jamás se
+redistribuyen** con el producto (ni en la imagen entregada ni en el paquete
+`dist/`). Durante el desarrollo se descarga una versión concreta y verificada
+(URL + SHA-256 fijados en `docker/teaspeak/Dockerfile`) únicamente como
+fixture de pruebas local dentro del entorno dev; es descartable y queda fuera
+de cualquier artefacto de entrega.
+
+## 5. Marcas
+
+"TeamSpeak" y "TeaSpeak" son marcas de sus respectivos propietarios; este
+proyecto no las usa para nombrar ni promocionar el producto (riesgo 12 del
+plan).

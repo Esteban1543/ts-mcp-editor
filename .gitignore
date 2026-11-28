@@ -1,0 +1,13 @@
+# Generados por el build
+target/
+dist/
+# Cachés
+.cache/
+# Datos en vivo del bot (master.key, perfiles, auditoría) y secretos
+.data/
+.env
+deploy/.env
+*.key
+identity.age
+# Backups locales
+.backups/

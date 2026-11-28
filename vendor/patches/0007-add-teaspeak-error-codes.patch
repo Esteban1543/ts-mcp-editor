@@ -1,0 +1,27 @@
+# Add the TeaSpeak-specific error code for a consumed privilege key.
+#
+# TeaSpeak 1.5.6 extends the TS3 error range with codes unknown to the
+# tsdeclarations enum (tsproto_types::errors::Error). An unknown `id=` makes
+# ts_bookkeeping fail to parse the whole `error` command, so tsclientlib
+# drops it: the MessageResult for the pending return_code never fires and
+# the caller sees a silent timeout instead of the server's answer.
+#
+# Evidence (local fixture, task 0.3): re-sending `privilegekeyuse token=…`
+# with an already-consumed key answers
+#   error id=3857 msg=token\shas\sreached\sits\suse\slimit
+# 0x0F11 is free in TeamSpeak 3 (TS3 stops at 0x0F00 privilege_key_invalid
+# and jumps to 0x1000 voip_*). More TeaSpeak codes can be appended here as
+# they are discovered (same evidence-driven pattern). NOTE: the CSV has no
+# comment syntax (csv::Reader parses every line as a record) — only add
+# data rows.
+diff -ruN a/utils/tsproto-structs/declarations/Errors.csv b/utils/tsproto-structs/declarations/Errors.csv
+--- a/utils/tsproto-structs/declarations/Errors.csv	2026-11-25 16:56:16.043916482 -0500
++++ b/utils/tsproto-structs/declarations/Errors.csv	2026-11-25 16:56:06.387920651 -0500
+@@ -166,6 +166,7 @@
+ ban_flooding,flood ban,0x0d03
+ tts_unable_to_initialize,unable to initialize tts,0x0e00
+ privilege_key_invalid,invalid privilege key,0x0f00
++token_use_limit_reached,token has reached its use limit,0x0f11
+ voip_pjsua,,0x1000
+ voip_already_initialized,,0x1001
+ voip_too_many_accounts,,0x1002

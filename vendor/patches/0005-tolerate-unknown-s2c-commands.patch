@@ -1,0 +1,33 @@
+# Tolerate unknown s2c commands.
+#
+# TeaSpeak sends notifications unknown to TeamSpeak 3 (music, playlists,
+# video: e.g. `notifybroadcastvideo` on every connect). They are expected
+# and harmless, so log them at debug instead of warn (they still do not
+# kill the connection, as before).
+diff -ruN a/tsclientlib/src/lib.rs b/tsclientlib/src/lib.rs
+--- a/tsclientlib/src/lib.rs	2026-11-25 21:15:36.792472966 +0000
++++ b/tsclientlib/src/lib.rs	2026-11-25 21:13:16.471651356 +0000
+@@ -33,6 +33,7 @@
+ use tokio::sync::oneshot;
+ use tracing::{debug, info, info_span, warn, Instrument, Span};
+ use ts_bookkeeping::messages::c2s;
++use ts_bookkeeping::messages::ParseError;
+ use ts_bookkeeping::messages::OutMessageTrait;
+ use tsproto::client;
+ use tsproto::connection::StreamItem as ProtoStreamItem;
+@@ -1347,7 +1348,14 @@
+ 		{
+ 			Ok(r) => r,
+ 			Err(error) => {
+-				warn!(%error, "Failed to parse message");
++				// TeaSpeak compatibility: the server sends notifications that
++				// TeamSpeak does not know (music, playlists, video...). They are
++				// expected and harmless, so do not warn about them.
++				if matches!(error, ParseError::UnknownCommand(_)) {
++					debug!(%error, "Ignoring unknown command");
++				} else {
++					warn!(%error, "Failed to parse message");
++				}
+ 				return None;
+ 			}
+ 		};

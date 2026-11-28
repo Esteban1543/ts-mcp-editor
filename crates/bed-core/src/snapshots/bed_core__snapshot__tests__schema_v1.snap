@@ -1,0 +1,310 @@
+---
+source: crates/bed-core/src/snapshot.rs
+expression: "snap.to_json_pretty().expect(\"json\")"
+---
+{
+  "schema_version": 1,
+  "captured_at": 0,
+  "server": {
+    "version": "1.5.6",
+    "platform": "Linux",
+    "name": "TeaSpeak Test Server",
+    "welcome": "Welcome on another TeaSpeak server",
+    "properties": {
+      "virtualserver_channelsonline": "1",
+      "virtualserver_clientsonline": "1",
+      "virtualserver_flag_password": "0",
+      "virtualserver_maxclients": "32",
+      "virtualserver_name": "TeaSpeak Test Server",
+      "virtualserver_needed_identity_security_level": "8",
+      "virtualserver_welcomemessage": "Welcome on another TeaSpeak server"
+    }
+  },
+  "channels": [
+    {
+      "cid": 1,
+      "parent": null,
+      "order": null,
+      "name": "Default Channel",
+      "props": {
+        "flag_permanent": true,
+        "flag_default": true
+      },
+      "perms": []
+    }
+  ],
+  "server_groups": [
+    {
+      "id": 1,
+      "name": "Guest Server Query",
+      "type_": 2,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 2,
+      "name": "Admin Server Query",
+      "type_": 2,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 3,
+      "name": "Server Admin",
+      "type_": 0,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 4,
+      "name": "Normal",
+      "type_": 0,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 5,
+      "name": "Guest",
+      "type_": 0,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 9,
+      "name": "Server Admin",
+      "type_": 1,
+      "perms": [
+        {
+          "name": "b_channel_create_child",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_channel_create_permanent",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_channel_create_semi_permanent",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_channel_create_temporary",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_client_delete_dbproperties",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_permission_modify_power_ignore",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_channelgroup_create",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_channelgroup_delete",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_modify_maxclients",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_modify_name",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_modify_needed_identity_security_level",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_modify_welcomemessage",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_servergroup_create",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_servergroup_delete",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_token_delete_all",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "b_virtualserver_token_edit_all",
+          "value": true,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_channel_delete_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_channel_group_modify_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_channel_modify_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_channel_permission_modify_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_client_permission_modify_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_client_talk_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_group_member_add_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_permission_modify_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_server_group_member_add_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_server_group_member_remove_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        },
+        {
+          "name": "i_server_group_modify_power",
+          "value": 75,
+          "negated": false,
+          "skip": false
+        }
+      ],
+      "members": [
+        {
+          "cldbid": 1,
+          "uid": "fakeuid_editor==",
+          "nickname": "Bot Edicion (EDITOR)"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Normal",
+      "type_": 1,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 11,
+      "name": "Guest",
+      "type_": 1,
+      "perms": [],
+      "members": []
+    }
+  ],
+  "channel_groups": [
+    {
+      "id": 6,
+      "name": "Channel Admin",
+      "type_": 0,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 7,
+      "name": "Operator",
+      "type_": 0,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 8,
+      "name": "Guest",
+      "type_": 0,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 12,
+      "name": "Channel Admin",
+      "type_": 1,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 13,
+      "name": "Operator",
+      "type_": 1,
+      "perms": [],
+      "members": []
+    },
+    {
+      "id": 14,
+      "name": "Guest",
+      "type_": 1,
+      "perms": [],
+      "members": []
+    }
+  ],
+  "assignments": [],
+  "client_perms": [],
+  "channel_client_perms": []
+}

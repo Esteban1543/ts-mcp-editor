@@ -1,0 +1,4 @@
+# fixture: tokenlist · mode: teaspeak · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+notifytokenlist token=REDACTED token_id=22 token_created=1795653107 token_expired=0 token_use_count=0 token_max_uses=0 token_issuer_database_id=4 token_description=[mcp-test]\scap-token token_type=0 token_id1=0 token_id2=0 token_count=2|token=REDACTED token_id=23 token_created=1795653107 token_expired=0 token_use_count=0 token_max_uses=0 token_issuer_database_id=4 token_description=[mcp-test]\scap-token2 token_type=0 token_id1=0 token_id2=0
+error id=0 msg=ok return_code=64

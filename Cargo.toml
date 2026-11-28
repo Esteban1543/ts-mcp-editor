@@ -1,0 +1,30 @@
+# Workspace del Bot Edicion (plan tarea 0.1).
+# Dependencias compartidas se irán fijando aquí en fases posteriores, según se necesiten.
+[workspace]
+resolver = "3"
+members = [
+    "crates/bed-conn",
+    "crates/bed-core",
+    "crates/bot-edicion",
+    "spikes/phase0",
+    "xtask",
+]
+# El fork vendido NO es miembro del workspace: cargo añade automáticamente
+# como miembros las dependencias de ruta que caen bajo la raíz del workspace,
+# lo que construiría sus dev-dependencies (audiopus/cpal/criterion: C, opus…)
+# y metería vendor/ en `cargo fmt/clippy/test --workspace`.
+# Como dependencia de ruta sigue compilando igual (decisión D3).
+exclude = ["vendor"]
+
+[workspace.package]
+edition = "2024"
+version = "1.0.0"
+rust-version = "1.100"
+# Código propio dual (convención Rust); ambas licencias están en deny.toml allow.
+license = "MIT OR Apache-2.0"
+
+[workspace.lints]
+# La FASE 1 predeclara dependencias antes de que exista el código que las usa
+# (cableado del orquestador para evitar conflictos de archivos). Se reevalúa
+# al cerrar la fase: si queda algo sin usar, se elimina.
+cargo = { unused_dependencies = "allow" }

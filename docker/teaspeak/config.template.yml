@@ -1,0 +1,17 @@
+# Plantilla mínima de config.yml para el servidor TeaSpeak dev (tarea 0.0b).
+# El servidor solo la copia a /data/config.yml en el PRIMER arranque; después
+# vive en el volumen y puede editarse a mano. Las claves ausentes usan los
+# defaults del servidor (mismo comportamiento que TeaDocker con config vacío).
+# Como el binario corre con CWD=/data, los defaults relativos (base de datos,
+# logs, crash dumps) ya caen bajo el volumen: no hace falta redefinirlos.
+version: 16
+
+web:
+  # TeaWeb (TCP 9987) desactivado: este proyecto es cliente UDP puro (D5).
+  enabled: 0
+
+voice:
+  # Límites por IP altos para pruebas destructivas (tarea 0.4, ramp de límite IP).
+  # Antiflood: sin override, quedan los defaults por virtualserver (plan 0.0b).
+  connect_limit: 100
+  client_connect_limit: 10

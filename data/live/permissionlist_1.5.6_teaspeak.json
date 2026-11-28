@@ -1,0 +1,2192 @@
+{
+  "server_version": "TeaSpeak 1.5.6 [Build: 1622030009]",
+  "client_mode": "teaspeak",
+  "captured_at": 1795653106,
+  "source": "permissionlist en vivo (protocolo de cliente)",
+  "total_permissions": 359,
+  "notifypermissionlist_commands": 1,
+  "group_boundaries": [
+    0,
+    7,
+    13,
+    18,
+    21,
+    21,
+    33,
+    48,
+    81,
+    86,
+    88,
+    111,
+    132,
+    139,
+    156,
+    166,
+    172,
+    174,
+    198,
+    200,
+    261,
+    274,
+    302,
+    316,
+    341,
+    359
+  ],
+  "permissions": [
+    {
+      "name": "b_serverinstance_help_view",
+      "id": 1,
+      "group_id_end": 7,
+      "description": "Retrieve information about ServerQuery commands"
+    },
+    {
+      "name": "b_serverinstance_version_view",
+      "id": 2,
+      "group_id_end": 7,
+      "description": "Retrieve global server version (including platform and build number)"
+    },
+    {
+      "name": "b_serverinstance_info_view",
+      "id": 3,
+      "group_id_end": 7,
+      "description": "Retrieve global server information"
+    },
+    {
+      "name": "b_serverinstance_virtualserver_list",
+      "id": 4,
+      "group_id_end": 7,
+      "description": "List virtual servers stored in the sql"
+    },
+    {
+      "name": "b_serverinstance_binding_list",
+      "id": 5,
+      "group_id_end": 7,
+      "description": "List active IP bindings on multi-homed machines"
+    },
+    {
+      "name": "b_serverinstance_permission_list",
+      "id": 6,
+      "group_id_end": 7,
+      "description": "List permissions available available on the server instance"
+    },
+    {
+      "name": "b_serverinstance_permission_find",
+      "id": 7,
+      "group_id_end": 7,
+      "description": "Search permission assignments by name or ID"
+    },
+    {
+      "name": "b_virtualserver_create",
+      "id": 8,
+      "group_id_end": 13,
+      "description": "Create virtual servers"
+    },
+    {
+      "name": "b_virtualserver_delete",
+      "id": 9,
+      "group_id_end": 13,
+      "description": "Delete virtual servers"
+    },
+    {
+      "name": "b_virtualserver_start_any",
+      "id": 10,
+      "group_id_end": 13,
+      "description": "Start any virtual server in the server instance"
+    },
+    {
+      "name": "b_virtualserver_stop_any",
+      "id": 11,
+      "group_id_end": 13,
+      "description": "Stop any virtual server in the server instance"
+    },
+    {
+      "name": "b_virtualserver_change_machine_id",
+      "id": 12,
+      "group_id_end": 13,
+      "description": "Change a virtual servers machine ID"
+    },
+    {
+      "name": "b_virtualserver_change_template",
+      "id": 13,
+      "group_id_end": 13,
+      "description": "Edit virtual server default template values"
+    },
+    {
+      "name": "b_serverquery_login",
+      "id": 14,
+      "group_id_end": 18,
+      "description": "Login to ServerQuery"
+    },
+    {
+      "name": "b_serverinstance_textmessage_send",
+      "id": 15,
+      "group_id_end": 18,
+      "description": "Send text messages to all virtual servers at once"
+    },
+    {
+      "name": "b_serverinstance_log_view",
+      "id": 16,
+      "group_id_end": 18,
+      "description": "Retrieve global server log"
+    },
+    {
+      "name": "b_serverinstance_log_add",
+      "id": 17,
+      "group_id_end": 18,
+      "description": "Write to global server log"
+    },
+    {
+      "name": "b_serverinstance_stop",
+      "id": 18,
+      "group_id_end": 18,
+      "description": "Shutdown the server process"
+    },
+    {
+      "name": "b_serverinstance_modify_settings",
+      "id": 19,
+      "group_id_end": 21,
+      "description": "Edit global settings"
+    },
+    {
+      "name": "b_serverinstance_modify_querygroup",
+      "id": 20,
+      "group_id_end": 21,
+      "description": "Edit global ServerQuery groups"
+    },
+    {
+      "name": "b_serverinstance_modify_templates",
+      "id": 21,
+      "group_id_end": 21,
+      "description": "Edit global template groups"
+    },
+    {
+      "name": "b_virtualserver_select",
+      "id": 22,
+      "group_id_end": 33,
+      "description": "Select a virtual server"
+    },
+    {
+      "name": "b_virtualserver_info_view",
+      "id": 23,
+      "group_id_end": 33,
+      "description": "Retrieve virtual server information"
+    },
+    {
+      "name": "b_virtualserver_connectioninfo_view",
+      "id": 24,
+      "group_id_end": 33,
+      "description": "Retrieve virtual server connection information"
+    },
+    {
+      "name": "b_virtualserver_channel_list",
+      "id": 25,
+      "group_id_end": 33,
+      "description": "List channels on a virtual server"
+    },
+    {
+      "name": "b_virtualserver_channel_search",
+      "id": 26,
+      "group_id_end": 33,
+      "description": "Search for channels on a virtual server"
+    },
+    {
+      "name": "b_virtualserver_client_list",
+      "id": 27,
+      "group_id_end": 33,
+      "description": "List clients online on a virtual server"
+    },
+    {
+      "name": "b_virtualserver_client_search",
+      "id": 28,
+      "group_id_end": 33,
+      "description": "Search for clients online on a virtual server"
+    },
+    {
+      "name": "b_virtualserver_client_dblist",
+      "id": 29,
+      "group_id_end": 33,
+      "description": "List client identities known by the virtual server"
+    },
+    {
+      "name": "b_virtualserver_client_dbsearch",
+      "id": 30,
+      "group_id_end": 33,
+      "description": "Search for client identities known by the virtual server"
+    },
+    {
+      "name": "b_virtualserver_client_dbinfo",
+      "id": 31,
+      "group_id_end": 33,
+      "description": "Retrieve client information"
+    },
+    {
+      "name": "b_virtualserver_permission_find",
+      "id": 32,
+      "group_id_end": 33,
+      "description": "Find permissions"
+    },
+    {
+      "name": "b_virtualserver_custom_search",
+      "id": 33,
+      "group_id_end": 33,
+      "description": "Find custom fields"
+    },
+    {
+      "name": "b_virtualserver_start",
+      "id": 34,
+      "group_id_end": 48,
+      "description": "Start own virtual server"
+    },
+    {
+      "name": "b_virtualserver_stop",
+      "id": 35,
+      "group_id_end": 48,
+      "description": "Stop own virtual server"
+    },
+    {
+      "name": "b_virtualserver_token_list_all",
+      "id": 36,
+      "group_id_end": 48,
+      "description": "Allows the client to list all tokens and not only his own"
+    },
+    {
+      "name": "i_virtualserver_token_limit",
+      "id": 37,
+      "group_id_end": 48,
+      "description": "Max number of pending tokens a client could have"
+    },
+    {
+      "name": "b_virtualserver_token_edit_all",
+      "id": 38,
+      "group_id_end": 48,
+      "description": "Edit all generated tokens"
+    },
+    {
+      "name": "b_virtualserver_token_use",
+      "id": 39,
+      "group_id_end": 48,
+      "description": "Use a privilege keys to gain access to groups"
+    },
+    {
+      "name": "b_virtualserver_token_delete_all",
+      "id": 40,
+      "group_id_end": 48,
+      "description": "Allows the client to delete all tokens and not only the owned ones"
+    },
+    {
+      "name": "b_virtualserver_log_view",
+      "id": 41,
+      "group_id_end": 48,
+      "description": "Retrieve virtual server log"
+    },
+    {
+      "name": "b_virtualserver_log_add",
+      "id": 42,
+      "group_id_end": 48,
+      "description": "Write to virtual server log"
+    },
+    {
+      "name": "b_virtualserver_join_ignore_password",
+      "id": 43,
+      "group_id_end": 48,
+      "description": "Join virtual server ignoring its password"
+    },
+    {
+      "name": "b_virtualserver_notify_register",
+      "id": 44,
+      "group_id_end": 48,
+      "description": "Register for server notifications"
+    },
+    {
+      "name": "b_virtualserver_notify_unregister",
+      "id": 45,
+      "group_id_end": 48,
+      "description": "Unregister from server notifications"
+    },
+    {
+      "name": "b_virtualserver_snapshot_create",
+      "id": 46,
+      "group_id_end": 48,
+      "description": "Create server snapshots"
+    },
+    {
+      "name": "b_virtualserver_snapshot_deploy",
+      "id": 47,
+      "group_id_end": 48,
+      "description": "Deploy server snapshots"
+    },
+    {
+      "name": "b_virtualserver_permission_reset",
+      "id": 48,
+      "group_id_end": 48,
+      "description": "Reset the server permission settings to default values"
+    },
+    {
+      "name": "b_virtualserver_modify_name",
+      "id": 49,
+      "group_id_end": 81,
+      "description": "Modify server name"
+    },
+    {
+      "name": "b_virtualserver_modify_welcomemessage",
+      "id": 50,
+      "group_id_end": 81,
+      "description": "Modify welcome message"
+    },
+    {
+      "name": "b_virtualserver_modify_maxchannels",
+      "id": 51,
+      "group_id_end": 81,
+      "description": "Modify servers max channels"
+    },
+    {
+      "name": "b_virtualserver_modify_maxclients",
+      "id": 52,
+      "group_id_end": 81,
+      "description": "Modify servers max clients"
+    },
+    {
+      "name": "b_virtualserver_modify_reserved_slots",
+      "id": 53,
+      "group_id_end": 81,
+      "description": "Modify reserved slots"
+    },
+    {
+      "name": "b_virtualserver_modify_password",
+      "id": 54,
+      "group_id_end": 81,
+      "description": "Modify server password"
+    },
+    {
+      "name": "b_virtualserver_modify_default_servergroup",
+      "id": 55,
+      "group_id_end": 81,
+      "description": "Modify default Server Group"
+    },
+    {
+      "name": "b_virtualserver_modify_default_musicgroup",
+      "id": 56,
+      "group_id_end": 81,
+      "description": "Modify default music Group"
+    },
+    {
+      "name": "b_virtualserver_modify_default_channelgroup",
+      "id": 57,
+      "group_id_end": 81,
+      "description": "Modify default Channel Group"
+    },
+    {
+      "name": "b_virtualserver_modify_default_channeladmingroup",
+      "id": 58,
+      "group_id_end": 81,
+      "description": "Modify default Channel Admin Group"
+    },
+    {
+      "name": "b_virtualserver_modify_channel_forced_silence",
+      "id": 59,
+      "group_id_end": 81,
+      "description": "Modify channel force silence value"
+    },
+    {
+      "name": "b_virtualserver_modify_complain",
+      "id": 60,
+      "group_id_end": 81,
+      "description": "Modify individual complain settings"
+    },
+    {
+      "name": "b_virtualserver_modify_antiflood",
+      "id": 61,
+      "group_id_end": 81,
+      "description": "Modify individual antiflood settings"
+    },
+    {
+      "name": "b_virtualserver_modify_ft_settings",
+      "id": 62,
+      "group_id_end": 81,
+      "description": "Modify file transfer settings"
+    },
+    {
+      "name": "b_virtualserver_modify_ft_quotas",
+      "id": 63,
+      "group_id_end": 81,
+      "description": "Modify file transfer quotas"
+    },
+    {
+      "name": "b_virtualserver_modify_hostmessage",
+      "id": 64,
+      "group_id_end": 81,
+      "description": "Modify individual hostmessage settings"
+    },
+    {
+      "name": "b_virtualserver_modify_hostbanner",
+      "id": 65,
+      "group_id_end": 81,
+      "description": "Modify individual hostbanner settings"
+    },
+    {
+      "name": "b_virtualserver_modify_hostbutton",
+      "id": 66,
+      "group_id_end": 81,
+      "description": "Modify individual hostbutton settings"
+    },
+    {
+      "name": "b_virtualserver_modify_port",
+      "id": 67,
+      "group_id_end": 81,
+      "description": "Modify server port"
+    },
+    {
+      "name": "b_virtualserver_modify_host",
+      "id": 68,
+      "group_id_end": 81,
+      "description": "Modify server host"
+    },
+    {
+      "name": "b_virtualserver_modify_default_messages",
+      "id": 69,
+      "group_id_end": 81,
+      "description": "Allows the client to edit the default messages"
+    },
+    {
+      "name": "b_virtualserver_modify_autostart",
+      "id": 70,
+      "group_id_end": 81,
+      "description": "Modify server autostart"
+    },
+    {
+      "name": "b_virtualserver_modify_needed_identity_security_level",
+      "id": 71,
+      "group_id_end": 81,
+      "description": "Modify required identity security level"
+    },
+    {
+      "name": "b_virtualserver_modify_priority_speaker_dimm_modificator",
+      "id": 72,
+      "group_id_end": 81,
+      "description": "Modify priority speaker dimm modificator"
+    },
+    {
+      "name": "b_virtualserver_modify_log_settings",
+      "id": 73,
+      "group_id_end": 81,
+      "description": "Modify log settings"
+    },
+    {
+      "name": "b_virtualserver_modify_min_client_version",
+      "id": 74,
+      "group_id_end": 81,
+      "description": "Modify min client version"
+    },
+    {
+      "name": "b_virtualserver_modify_icon_id",
+      "id": 75,
+      "group_id_end": 81,
+      "description": "Modify server icon"
+    },
+    {
+      "name": "b_virtualserver_modify_country_code",
+      "id": 76,
+      "group_id_end": 81,
+      "description": "Modify servers country code property"
+    },
+    {
+      "name": "b_virtualserver_modify_codec_encryption_mode",
+      "id": 77,
+      "group_id_end": 81,
+      "description": "Modify codec encryption mode"
+    },
+    {
+      "name": "b_virtualserver_modify_temporary_passwords",
+      "id": 78,
+      "group_id_end": 81,
+      "description": "Modify temporary serverpasswords"
+    },
+    {
+      "name": "b_virtualserver_modify_temporary_passwords_own",
+      "id": 79,
+      "group_id_end": 81,
+      "description": "Modify own temporary serverpasswords"
+    },
+    {
+      "name": "b_virtualserver_modify_channel_temp_delete_delay_default",
+      "id": 80,
+      "group_id_end": 81,
+      "description": "Modify default temporary channel delete delay"
+    },
+    {
+      "name": "b_virtualserver_modify_music_bot_limit",
+      "id": 81,
+      "group_id_end": 81,
+      "description": "Allow client to edit the server music bot limit"
+    },
+    {
+      "name": "i_channel_min_depth",
+      "id": 82,
+      "group_id_end": 86,
+      "description": "Min channel creation depth in hierarchy"
+    },
+    {
+      "name": "i_channel_max_depth",
+      "id": 83,
+      "group_id_end": 86,
+      "description": "Max channel creation depth in hierarchy"
+    },
+    {
+      "name": "b_channel_group_inheritance_end",
+      "id": 84,
+      "group_id_end": 86,
+      "description": "Stop inheritance of channel group permissions"
+    },
+    {
+      "name": "i_channel_permission_modify_power",
+      "id": 85,
+      "group_id_end": 86,
+      "description": "Modify channel permission power"
+    },
+    {
+      "name": "i_channel_needed_permission_modify_power",
+      "id": 86,
+      "group_id_end": 86,
+      "description": "Needed modify channel permission power"
+    },
+    {
+      "name": "b_channel_info_view",
+      "id": 87,
+      "group_id_end": 88,
+      "description": "Retrieve channel information"
+    },
+    {
+      "name": "b_virtualserver_channel_permission_list",
+      "id": 88,
+      "group_id_end": 88,
+      "description": "Allows the client to view all channel permissions"
+    },
+    {
+      "name": "b_channel_create_child",
+      "id": 89,
+      "group_id_end": 111,
+      "description": "Create sub-channels"
+    },
+    {
+      "name": "b_channel_create_permanent",
+      "id": 90,
+      "group_id_end": 111,
+      "description": "Create permanent channels"
+    },
+    {
+      "name": "b_channel_create_semi_permanent",
+      "id": 91,
+      "group_id_end": 111,
+      "description": "Create semi-permanent channels"
+    },
+    {
+      "name": "b_channel_create_temporary",
+      "id": 92,
+      "group_id_end": 111,
+      "description": "Create temporary channels"
+    },
+    {
+      "name": "b_channel_create_with_topic",
+      "id": 93,
+      "group_id_end": 111,
+      "description": "Create channels with a topic"
+    },
+    {
+      "name": "b_channel_create_with_description",
+      "id": 94,
+      "group_id_end": 111,
+      "description": "Create channels with a description"
+    },
+    {
+      "name": "b_channel_create_with_password",
+      "id": 95,
+      "group_id_end": 111,
+      "description": "Create password protected channels"
+    },
+    {
+      "name": "b_channel_create_modify_with_codec_opusvoice",
+      "id": 96,
+      "group_id_end": 111,
+      "description": "Create channels using OPUS (voice) codec"
+    },
+    {
+      "name": "b_channel_create_modify_with_codec_opusmusic",
+      "id": 97,
+      "group_id_end": 111,
+      "description": "Create channels using OPUS (music) codec"
+    },
+    {
+      "name": "i_channel_create_modify_with_codec_maxquality",
+      "id": 98,
+      "group_id_end": 111,
+      "description": "Create channels with custom codec quality"
+    },
+    {
+      "name": "i_channel_create_modify_with_codec_latency_factor_min",
+      "id": 99,
+      "group_id_end": 111,
+      "description": "Create channels with minimal custom codec latency factor"
+    },
+    {
+      "name": "b_channel_create_with_maxclients",
+      "id": 100,
+      "group_id_end": 111,
+      "description": "Create channels with custom max clients"
+    },
+    {
+      "name": "b_channel_create_with_maxfamilyclients",
+      "id": 101,
+      "group_id_end": 111,
+      "description": "Create channels with custom max family clients"
+    },
+    {
+      "name": "b_channel_create_with_sortorder",
+      "id": 102,
+      "group_id_end": 111,
+      "description": "Create channels with custom sort order"
+    },
+    {
+      "name": "b_channel_create_with_default",
+      "id": 103,
+      "group_id_end": 111,
+      "description": "Create default channels"
+    },
+    {
+      "name": "b_channel_create_with_needed_talk_power",
+      "id": 104,
+      "group_id_end": 111,
+      "description": "Create channels with needed talk power"
+    },
+    {
+      "name": "b_channel_create_modify_with_force_password",
+      "id": 105,
+      "group_id_end": 111,
+      "description": "Create new channels only with password"
+    },
+    {
+      "name": "i_channel_create_modify_with_temp_delete_delay",
+      "id": 106,
+      "group_id_end": 111,
+      "description": "Max delete delay for temporary channels"
+    },
+    {
+      "name": "i_channel_create_modify_conversation_history_length",
+      "id": 107,
+      "group_id_end": 111,
+      "description": "Upper limmit for the setting of the max conversation history limit"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_history_unlimited",
+      "id": 108,
+      "group_id_end": 111,
+      "description": "Allows the user to set the channel conversation history to unlimited"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_mode_private",
+      "id": 109,
+      "group_id_end": 111,
+      "description": "Allows the user to set the channel conversation mode to private"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_mode_public",
+      "id": 110,
+      "group_id_end": 111,
+      "description": "Allows the user to set the channel conversation mode to public"
+    },
+    {
+      "name": "b_channel_create_modify_conversation_mode_none",
+      "id": 111,
+      "group_id_end": 111,
+      "description": "Allows the user to set the channel conversation mode to none"
+    },
+    {
+      "name": "b_channel_create_modify_sidebar_mode",
+      "id": 112,
+      "group_id_end": 132,
+      "description": "Allows the user to change the channels sidebar apperiance"
+    },
+    {
+      "name": "b_channel_modify_parent",
+      "id": 113,
+      "group_id_end": 132,
+      "description": "Move channels"
+    },
+    {
+      "name": "b_channel_modify_make_default",
+      "id": 114,
+      "group_id_end": 132,
+      "description": "Make channel default"
+    },
+    {
+      "name": "b_channel_modify_make_permanent",
+      "id": 115,
+      "group_id_end": 132,
+      "description": "Make channel permanent"
+    },
+    {
+      "name": "b_channel_modify_make_semi_permanent",
+      "id": 116,
+      "group_id_end": 132,
+      "description": "Make channel semi-permanent"
+    },
+    {
+      "name": "b_channel_modify_make_temporary",
+      "id": 117,
+      "group_id_end": 132,
+      "description": "Make channel temporary"
+    },
+    {
+      "name": "b_channel_modify_name",
+      "id": 118,
+      "group_id_end": 132,
+      "description": "Modify channel name"
+    },
+    {
+      "name": "b_channel_modify_topic",
+      "id": 119,
+      "group_id_end": 132,
+      "description": "Modify channel topic"
+    },
+    {
+      "name": "b_channel_modify_description",
+      "id": 120,
+      "group_id_end": 132,
+      "description": "Modify channel description"
+    },
+    {
+      "name": "b_channel_modify_password",
+      "id": 121,
+      "group_id_end": 132,
+      "description": "Modify channel password"
+    },
+    {
+      "name": "b_channel_modify_codec",
+      "id": 122,
+      "group_id_end": 132,
+      "description": "Modify channel codec"
+    },
+    {
+      "name": "b_channel_modify_codec_quality",
+      "id": 123,
+      "group_id_end": 132,
+      "description": "Modify channel codec quality"
+    },
+    {
+      "name": "b_channel_modify_codec_latency_factor",
+      "id": 124,
+      "group_id_end": 132,
+      "description": "Modify channel codec latency factor"
+    },
+    {
+      "name": "b_channel_modify_maxclients",
+      "id": 125,
+      "group_id_end": 132,
+      "description": "Modify channels max clients"
+    },
+    {
+      "name": "b_channel_modify_maxfamilyclients",
+      "id": 126,
+      "group_id_end": 132,
+      "description": "Modify channels max family clients"
+    },
+    {
+      "name": "b_channel_modify_sortorder",
+      "id": 127,
+      "group_id_end": 132,
+      "description": "Modify channel sort order"
+    },
+    {
+      "name": "b_channel_modify_needed_talk_power",
+      "id": 128,
+      "group_id_end": 132,
+      "description": "Change needed channel talk power"
+    },
+    {
+      "name": "i_channel_modify_power",
+      "id": 129,
+      "group_id_end": 132,
+      "description": "Channel modify power"
+    },
+    {
+      "name": "i_channel_needed_modify_power",
+      "id": 130,
+      "group_id_end": 132,
+      "description": "Needed channel modify power"
+    },
+    {
+      "name": "b_channel_modify_make_codec_encrypted",
+      "id": 131,
+      "group_id_end": 132,
+      "description": "Make channel codec encrypted"
+    },
+    {
+      "name": "b_channel_modify_temp_delete_delay",
+      "id": 132,
+      "group_id_end": 132,
+      "description": "Modify temporary channel delete delay"
+    },
+    {
+      "name": "b_channel_conversation_message_delete",
+      "id": 133,
+      "group_id_end": 139,
+      "description": "If set the user is able to delete conversation messages"
+    },
+    {
+      "name": "b_channel_delete_permanent",
+      "id": 134,
+      "group_id_end": 139,
+      "description": "Delete permanent channels"
+    },
+    {
+      "name": "b_channel_delete_semi_permanent",
+      "id": 135,
+      "group_id_end": 139,
+      "description": "Delete semi-permanent channels"
+    },
+    {
+      "name": "b_channel_delete_temporary",
+      "id": 136,
+      "group_id_end": 139,
+      "description": "Delete temporary channels"
+    },
+    {
+      "name": "b_channel_delete_flag_force",
+      "id": 137,
+      "group_id_end": 139,
+      "description": "Force channel delete"
+    },
+    {
+      "name": "i_channel_delete_power",
+      "id": 138,
+      "group_id_end": 139,
+      "description": "Delete channel power"
+    },
+    {
+      "name": "i_channel_needed_delete_power",
+      "id": 139,
+      "group_id_end": 139,
+      "description": "Needed delete channel power"
+    },
+    {
+      "name": "b_channel_join_permanent",
+      "id": 140,
+      "group_id_end": 156,
+      "description": "Join permanent channels"
+    },
+    {
+      "name": "b_channel_join_semi_permanent",
+      "id": 141,
+      "group_id_end": 156,
+      "description": "Join semi-permanent channels"
+    },
+    {
+      "name": "b_channel_join_temporary",
+      "id": 142,
+      "group_id_end": 156,
+      "description": "Join temporary channels"
+    },
+    {
+      "name": "b_channel_join_ignore_password",
+      "id": 143,
+      "group_id_end": 156,
+      "description": "Join channel ignoring its password"
+    },
+    {
+      "name": "b_channel_join_ignore_maxclients",
+      "id": 144,
+      "group_id_end": 156,
+      "description": "Ignore channels max clients limit"
+    },
+    {
+      "name": "i_channel_join_power",
+      "id": 145,
+      "group_id_end": 156,
+      "description": "Channel join power"
+    },
+    {
+      "name": "i_channel_needed_join_power",
+      "id": 146,
+      "group_id_end": 156,
+      "description": "Needed channel join power"
+    },
+    {
+      "name": "b_channel_ignore_join_power",
+      "id": 147,
+      "group_id_end": 156,
+      "description": "Allows the client to bypass the channel join power"
+    },
+    {
+      "name": "i_channel_view_power",
+      "id": 148,
+      "group_id_end": 156,
+      "description": "Channel view power"
+    },
+    {
+      "name": "i_channel_needed_view_power",
+      "id": 149,
+      "group_id_end": 156,
+      "description": "Needed channel view power"
+    },
+    {
+      "name": "b_channel_ignore_view_power",
+      "id": 150,
+      "group_id_end": 156,
+      "description": "If set the client see's every channel"
+    },
+    {
+      "name": "i_channel_subscribe_power",
+      "id": 151,
+      "group_id_end": 156,
+      "description": "Channel subscribe power"
+    },
+    {
+      "name": "i_channel_needed_subscribe_power",
+      "id": 152,
+      "group_id_end": 156,
+      "description": "Needed channel subscribe power"
+    },
+    {
+      "name": "b_channel_ignore_subscribe_power",
+      "id": 153,
+      "group_id_end": 156,
+      "description": "Allows the client to bypass the subscribe power"
+    },
+    {
+      "name": "i_channel_description_view_power",
+      "id": 154,
+      "group_id_end": 156,
+      "description": "Channel description view power"
+    },
+    {
+      "name": "i_channel_needed_description_view_power",
+      "id": 155,
+      "group_id_end": 156,
+      "description": "Needed channel needed description view power"
+    },
+    {
+      "name": "b_channel_ignore_description_view_power",
+      "id": 156,
+      "group_id_end": 156,
+      "description": "Allows the client to bypass the channel description view power"
+    },
+    {
+      "name": "i_icon_id",
+      "id": 157,
+      "group_id_end": 166,
+      "description": "Group icon identifier"
+    },
+    {
+      "name": "i_max_icon_filesize",
+      "id": 158,
+      "group_id_end": 166,
+      "description": "Max icon filesize in bytes"
+    },
+    {
+      "name": "i_max_playlist_size",
+      "id": 159,
+      "group_id_end": 166,
+      "description": "Max songs within one playlist"
+    },
+    {
+      "name": "i_max_playlists",
+      "id": 160,
+      "group_id_end": 166,
+      "description": "Max amount of playlists a client could own"
+    },
+    {
+      "name": "b_icon_manage",
+      "id": 161,
+      "group_id_end": 166,
+      "description": "Enables icon management"
+    },
+    {
+      "name": "b_group_is_permanent",
+      "id": 162,
+      "group_id_end": 166,
+      "description": "Group is permanent"
+    },
+    {
+      "name": "i_group_auto_update_type",
+      "id": 163,
+      "group_id_end": 166,
+      "description": "Group auto-update type"
+    },
+    {
+      "name": "i_group_auto_update_max_value",
+      "id": 164,
+      "group_id_end": 166,
+      "description": "Group auto-update max value"
+    },
+    {
+      "name": "i_group_sort_id",
+      "id": 165,
+      "group_id_end": 166,
+      "description": "Group sort id"
+    },
+    {
+      "name": "i_group_show_name_in_tree",
+      "id": 166,
+      "group_id_end": 166,
+      "description": "Show group name in tree depending on selected mode"
+    },
+    {
+      "name": "b_virtualserver_servergroup_list",
+      "id": 167,
+      "group_id_end": 172,
+      "description": "List server groups"
+    },
+    {
+      "name": "b_virtualserver_servergroup_permission_list",
+      "id": 168,
+      "group_id_end": 172,
+      "description": "Allows the client to view all server group permissions"
+    },
+    {
+      "name": "b_virtualserver_servergroup_client_list",
+      "id": 169,
+      "group_id_end": 172,
+      "description": "List clients from a server group"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_list",
+      "id": 170,
+      "group_id_end": 172,
+      "description": "List channel groups"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_permission_list",
+      "id": 171,
+      "group_id_end": 172,
+      "description": "Allows the client to view all channel group permissions"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_client_list",
+      "id": 172,
+      "group_id_end": 172,
+      "description": "List clients from a channel group"
+    },
+    {
+      "name": "b_virtualserver_servergroup_create",
+      "id": 173,
+      "group_id_end": 174,
+      "description": "Create server groups"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_create",
+      "id": 174,
+      "group_id_end": 174,
+      "description": "Create channel groups"
+    },
+    {
+      "name": "i_server_group_modify_power",
+      "id": 175,
+      "group_id_end": 198,
+      "description": "Server group modify power"
+    },
+    {
+      "name": "i_server_group_needed_modify_power",
+      "id": 176,
+      "group_id_end": 198,
+      "description": "Needed server group modify power"
+    },
+    {
+      "name": "i_server_group_member_add_power",
+      "id": 177,
+      "group_id_end": 198,
+      "description": "Server group member add power"
+    },
+    {
+      "name": "i_server_group_self_add_power",
+      "id": 178,
+      "group_id_end": 198,
+      "description": "Server group self add power"
+    },
+    {
+      "name": "i_server_group_needed_member_add_power",
+      "id": 179,
+      "group_id_end": 198,
+      "description": "Needed server group member add power"
+    },
+    {
+      "name": "i_server_group_member_remove_power",
+      "id": 180,
+      "group_id_end": 198,
+      "description": "Server group member delete power"
+    },
+    {
+      "name": "i_server_group_self_remove_power",
+      "id": 181,
+      "group_id_end": 198,
+      "description": "Server group self delete power"
+    },
+    {
+      "name": "i_server_group_needed_member_remove_power",
+      "id": 182,
+      "group_id_end": 198,
+      "description": "Needed server group member delete power"
+    },
+    {
+      "name": "i_channel_group_modify_power",
+      "id": 183,
+      "group_id_end": 198,
+      "description": "Channel group modify power"
+    },
+    {
+      "name": "i_channel_group_needed_modify_power",
+      "id": 184,
+      "group_id_end": 198,
+      "description": "Needed channel group modify power"
+    },
+    {
+      "name": "i_channel_group_member_add_power",
+      "id": 185,
+      "group_id_end": 198,
+      "description": "Channel group member add power"
+    },
+    {
+      "name": "i_channel_group_self_add_power",
+      "id": 186,
+      "group_id_end": 198,
+      "description": "Channel group self add power"
+    },
+    {
+      "name": "i_channel_group_needed_member_add_power",
+      "id": 187,
+      "group_id_end": 198,
+      "description": "Needed channel group member add power"
+    },
+    {
+      "name": "i_channel_group_member_remove_power",
+      "id": 188,
+      "group_id_end": 198,
+      "description": "Channel group member delete power"
+    },
+    {
+      "name": "i_channel_group_self_remove_power",
+      "id": 189,
+      "group_id_end": 198,
+      "description": "Channel group self delete power"
+    },
+    {
+      "name": "i_channel_group_needed_member_remove_power",
+      "id": 190,
+      "group_id_end": 198,
+      "description": "Needed channel group member delete power"
+    },
+    {
+      "name": "i_group_member_add_power",
+      "id": 191,
+      "group_id_end": 198,
+      "description": "The displayed member add power (Enables/Disabled the group in the select menu)"
+    },
+    {
+      "name": "i_group_needed_member_add_power",
+      "id": 192,
+      "group_id_end": 198,
+      "description": "The needed displayed member add power (Enables/Disabled the group in the select menu)"
+    },
+    {
+      "name": "i_group_member_remove_power",
+      "id": 193,
+      "group_id_end": 198,
+      "description": "The displayed member add power (Enables/Disabled the group in the select menu)"
+    },
+    {
+      "name": "i_group_needed_member_remove_power",
+      "id": 194,
+      "group_id_end": 198,
+      "description": "The needed displayed member add power (Enables/Disabled the group in the select menu)"
+    },
+    {
+      "name": "i_group_modify_power",
+      "id": 195,
+      "group_id_end": 198,
+      "description": "The displayed member add power (Enables/Disabled the group in the select menu)"
+    },
+    {
+      "name": "i_group_needed_modify_power",
+      "id": 196,
+      "group_id_end": 198,
+      "description": "The needed displayed member add power (Enables/Disabled the group in the select menu)"
+    },
+    {
+      "name": "i_permission_modify_power",
+      "id": 197,
+      "group_id_end": 198,
+      "description": "Permission modify power"
+    },
+    {
+      "name": "b_permission_modify_power_ignore",
+      "id": 198,
+      "group_id_end": 198,
+      "description": "Ignore needed permission modify power"
+    },
+    {
+      "name": "b_virtualserver_servergroup_delete",
+      "id": 199,
+      "group_id_end": 200,
+      "description": "Delete server groups"
+    },
+    {
+      "name": "b_virtualserver_channelgroup_delete",
+      "id": 200,
+      "group_id_end": 200,
+      "description": "Delete channel groups"
+    },
+    {
+      "name": "i_client_permission_modify_power",
+      "id": 201,
+      "group_id_end": 261,
+      "description": "Client permission modify power"
+    },
+    {
+      "name": "i_client_needed_permission_modify_power",
+      "id": 202,
+      "group_id_end": 261,
+      "description": "Needed client permission modify power"
+    },
+    {
+      "name": "i_client_max_clones_uid",
+      "id": 203,
+      "group_id_end": 261,
+      "description": "Max additional connections per client identity"
+    },
+    {
+      "name": "i_client_max_clones_ip",
+      "id": 204,
+      "group_id_end": 261,
+      "description": "Max additional connections per client address"
+    },
+    {
+      "name": "i_client_max_clones_hwid",
+      "id": 205,
+      "group_id_end": 261,
+      "description": "Max additional connections per client hardware id"
+    },
+    {
+      "name": "i_client_max_idletime",
+      "id": 206,
+      "group_id_end": 261,
+      "description": "Max idle time in seconds"
+    },
+    {
+      "name": "i_client_max_avatar_filesize",
+      "id": 207,
+      "group_id_end": 261,
+      "description": "Max avatar filesize in bytes"
+    },
+    {
+      "name": "i_client_max_channel_subscriptions",
+      "id": 208,
+      "group_id_end": 261,
+      "description": "Max channel subscriptions"
+    },
+    {
+      "name": "i_client_max_channels",
+      "id": 209,
+      "group_id_end": 261,
+      "description": "Limit of created channels"
+    },
+    {
+      "name": "i_client_max_temporary_channels",
+      "id": 210,
+      "group_id_end": 261,
+      "description": "Limit of created temporary channels"
+    },
+    {
+      "name": "i_client_max_semi_channels",
+      "id": 211,
+      "group_id_end": 261,
+      "description": "Limit of created semi-permanent channels"
+    },
+    {
+      "name": "i_client_max_permanent_channels",
+      "id": 212,
+      "group_id_end": 261,
+      "description": "Limit of created permanent channels"
+    },
+    {
+      "name": "b_client_use_priority_speaker",
+      "id": 213,
+      "group_id_end": 261,
+      "description": "Allows the client to use priority speaker"
+    },
+    {
+      "name": "b_client_is_priority_speaker",
+      "id": 214,
+      "group_id_end": 261,
+      "description": "Toogels the client priority speaker mode"
+    },
+    {
+      "name": "b_client_skip_channelgroup_permissions",
+      "id": 215,
+      "group_id_end": 261,
+      "description": "Ignore channel group permissions"
+    },
+    {
+      "name": "b_client_force_push_to_talk",
+      "id": 216,
+      "group_id_end": 261,
+      "description": "Force Push-To-Talk capture mode"
+    },
+    {
+      "name": "b_client_ignore_bans",
+      "id": 217,
+      "group_id_end": 261,
+      "description": "Ignore bans"
+    },
+    {
+      "name": "b_client_ignore_vpn",
+      "id": 218,
+      "group_id_end": 261,
+      "description": "Ignore the vpn check"
+    },
+    {
+      "name": "b_client_ignore_antiflood",
+      "id": 219,
+      "group_id_end": 261,
+      "description": "Ignore antiflood measurements"
+    },
+    {
+      "name": "b_client_enforce_valid_hwid",
+      "id": 220,
+      "group_id_end": 261,
+      "description": "Enforces the client to have a valid hardware id"
+    },
+    {
+      "name": "b_client_allow_invalid_packet",
+      "id": 221,
+      "group_id_end": 261,
+      "description": "Allow client to send invalid packets"
+    },
+    {
+      "name": "b_client_allow_invalid_badges",
+      "id": 222,
+      "group_id_end": 261,
+      "description": "Allow client to have invalid badges"
+    },
+    {
+      "name": "b_client_issue_client_query_command",
+      "id": 223,
+      "group_id_end": 261,
+      "description": "Issue query commands from client"
+    },
+    {
+      "name": "b_client_use_reserved_slot",
+      "id": 224,
+      "group_id_end": 261,
+      "description": "Use an reserved slot"
+    },
+    {
+      "name": "b_client_use_channel_commander",
+      "id": 225,
+      "group_id_end": 261,
+      "description": "Use channel commander"
+    },
+    {
+      "name": "b_client_request_talker",
+      "id": 226,
+      "group_id_end": 261,
+      "description": "Allow to request talk power"
+    },
+    {
+      "name": "b_client_avatar_delete_other",
+      "id": 227,
+      "group_id_end": 261,
+      "description": "Allow deletion of avatars from other clients"
+    },
+    {
+      "name": "b_client_is_sticky",
+      "id": 228,
+      "group_id_end": 261,
+      "description": "Client will be sticked to current channel"
+    },
+    {
+      "name": "b_client_ignore_sticky",
+      "id": 229,
+      "group_id_end": 261,
+      "description": "Client ignores sticky flag"
+    },
+    {
+      "name": "b_client_music_create_permanent",
+      "id": 230,
+      "group_id_end": 261,
+      "description": "Allows the client to create permanent music bots"
+    },
+    {
+      "name": "b_client_music_create_semi_permanent",
+      "id": 231,
+      "group_id_end": 261,
+      "description": "Allows the client to create semi permanent music bots"
+    },
+    {
+      "name": "b_client_music_create_temporary",
+      "id": 232,
+      "group_id_end": 261,
+      "description": "Permission to create a music bot"
+    },
+    {
+      "name": "b_client_music_modify_permanent",
+      "id": 233,
+      "group_id_end": 261,
+      "description": "Allows the client to make a bot permanent"
+    },
+    {
+      "name": "b_client_music_modify_semi_permanent",
+      "id": 234,
+      "group_id_end": 261,
+      "description": "Allows the client to make a bot semi permanent"
+    },
+    {
+      "name": "b_client_music_modify_temporary",
+      "id": 235,
+      "group_id_end": 261,
+      "description": "Permission to make a music bot temporary"
+    },
+    {
+      "name": "i_client_music_create_modify_max_volume",
+      "id": 236,
+      "group_id_end": 261,
+      "description": "Sets the max allowed music bot volume"
+    },
+    {
+      "name": "i_client_music_limit",
+      "id": 237,
+      "group_id_end": 261,
+      "description": "The limit of music bots bound to this client"
+    },
+    {
+      "name": "i_client_music_needed_delete_power",
+      "id": 238,
+      "group_id_end": 261,
+      "description": "Required power to delete the music bot"
+    },
+    {
+      "name": "i_client_music_delete_power",
+      "id": 239,
+      "group_id_end": 261,
+      "description": "Power to delete the music bot"
+    },
+    {
+      "name": "i_client_music_play_power",
+      "id": 240,
+      "group_id_end": 261,
+      "description": "Power to play music"
+    },
+    {
+      "name": "i_client_music_needed_play_power",
+      "id": 241,
+      "group_id_end": 261,
+      "description": "Required power to play music"
+    },
+    {
+      "name": "i_client_music_modify_power",
+      "id": 242,
+      "group_id_end": 261,
+      "description": "Power to modify the music bot settings"
+    },
+    {
+      "name": "i_client_music_needed_modify_power",
+      "id": 243,
+      "group_id_end": 261,
+      "description": "Required power to modify the bot settings"
+    },
+    {
+      "name": "i_client_music_rename_power",
+      "id": 244,
+      "group_id_end": 261,
+      "description": "Power to rename the bot"
+    },
+    {
+      "name": "i_client_music_needed_rename_power",
+      "id": 245,
+      "group_id_end": 261,
+      "description": "The required rename power for a music bot"
+    },
+    {
+      "name": "b_virtualserver_playlist_permission_list",
+      "id": 246,
+      "group_id_end": 261,
+      "description": "Allows the client to view all playlist permissions"
+    },
+    {
+      "name": "b_playlist_create",
+      "id": 247,
+      "group_id_end": 261,
+      "description": "Allows the client to create playlists"
+    },
+    {
+      "name": "i_playlist_view_power",
+      "id": 248,
+      "group_id_end": 261,
+      "description": "Power to see a playlist, and their songs"
+    },
+    {
+      "name": "i_playlist_needed_view_power",
+      "id": 249,
+      "group_id_end": 261,
+      "description": "Needed power to see a playlist, and their songs"
+    },
+    {
+      "name": "i_playlist_modify_power",
+      "id": 250,
+      "group_id_end": 261,
+      "description": "Power to modify the playlist properties"
+    },
+    {
+      "name": "i_playlist_needed_modify_power",
+      "id": 251,
+      "group_id_end": 261,
+      "description": "Needed power to modify the playlist properties"
+    },
+    {
+      "name": "i_playlist_permission_modify_power",
+      "id": 252,
+      "group_id_end": 261,
+      "description": "Power to modify the playlist permissions"
+    },
+    {
+      "name": "i_playlist_needed_permission_modify_power",
+      "id": 253,
+      "group_id_end": 261,
+      "description": "Needed power to modify the playlist permissions"
+    },
+    {
+      "name": "i_playlist_delete_power",
+      "id": 254,
+      "group_id_end": 261,
+      "description": "Power to delete the playlist"
+    },
+    {
+      "name": "i_playlist_needed_delete_power",
+      "id": 255,
+      "group_id_end": 261,
+      "description": "Needed power to delete the playlist"
+    },
+    {
+      "name": "i_playlist_song_add_power",
+      "id": 256,
+      "group_id_end": 261,
+      "description": "Power to add songs to a playlist"
+    },
+    {
+      "name": "i_playlist_song_needed_add_power",
+      "id": 257,
+      "group_id_end": 261,
+      "description": "Needed power to add songs to a playlist"
+    },
+    {
+      "name": "i_playlist_song_remove_power",
+      "id": 258,
+      "group_id_end": 261,
+      "description": "Power to remove songs from a playlist"
+    },
+    {
+      "name": "i_playlist_song_needed_remove_power",
+      "id": 259,
+      "group_id_end": 261,
+      "description": "Needed power to remove songs from a playlist"
+    },
+    {
+      "name": "i_playlist_song_move_power",
+      "id": 260,
+      "group_id_end": 261,
+      "description": "Power to move songs witin a playlist"
+    },
+    {
+      "name": "i_playlist_song_needed_move_power",
+      "id": 261,
+      "group_id_end": 261,
+      "description": "Needed power to move songs within a playlist"
+    },
+    {
+      "name": "b_client_info_view",
+      "id": 262,
+      "group_id_end": 274,
+      "description": "Retrieve client information"
+    },
+    {
+      "name": "b_client_permissionoverview_view",
+      "id": 263,
+      "group_id_end": 274,
+      "description": "Retrieve client permissions overview"
+    },
+    {
+      "name": "b_client_permissionoverview_own",
+      "id": 264,
+      "group_id_end": 274,
+      "description": "Retrieve clients own permissions overview"
+    },
+    {
+      "name": "b_client_remoteaddress_view",
+      "id": 265,
+      "group_id_end": 274,
+      "description": "View client IP address and port"
+    },
+    {
+      "name": "i_client_serverquery_view_power",
+      "id": 266,
+      "group_id_end": 274,
+      "description": "ServerQuery view power"
+    },
+    {
+      "name": "i_client_needed_serverquery_view_power",
+      "id": 267,
+      "group_id_end": 274,
+      "description": "Needed ServerQuery view power"
+    },
+    {
+      "name": "b_client_custom_info_view",
+      "id": 268,
+      "group_id_end": 274,
+      "description": "View custom fields"
+    },
+    {
+      "name": "b_client_music_channel_list",
+      "id": 269,
+      "group_id_end": 274,
+      "description": "List all music bots in the current channel"
+    },
+    {
+      "name": "b_client_music_server_list",
+      "id": 270,
+      "group_id_end": 274,
+      "description": "List all music bots on the sderver"
+    },
+    {
+      "name": "i_client_music_info",
+      "id": 271,
+      "group_id_end": 274,
+      "description": "Permission to view music bot info"
+    },
+    {
+      "name": "i_client_music_needed_info",
+      "id": 272,
+      "group_id_end": 274,
+      "description": "Required permission to view music bot info"
+    },
+    {
+      "name": "b_virtualserver_channelclient_permission_list",
+      "id": 273,
+      "group_id_end": 274,
+      "description": "Allows the client to view all client channel permissions"
+    },
+    {
+      "name": "b_virtualserver_client_permission_list",
+      "id": 274,
+      "group_id_end": 274,
+      "description": "Allows the client to view all client permissions"
+    },
+    {
+      "name": "i_client_kick_from_server_power",
+      "id": 275,
+      "group_id_end": 302,
+      "description": "Client kick power from server"
+    },
+    {
+      "name": "i_client_needed_kick_from_server_power",
+      "id": 276,
+      "group_id_end": 302,
+      "description": "Needed client kick power from server"
+    },
+    {
+      "name": "i_client_kick_from_channel_power",
+      "id": 277,
+      "group_id_end": 302,
+      "description": "Client kick power from channel"
+    },
+    {
+      "name": "i_client_needed_kick_from_channel_power",
+      "id": 278,
+      "group_id_end": 302,
+      "description": "Needed client kick power from channel"
+    },
+    {
+      "name": "i_client_ban_power",
+      "id": 279,
+      "group_id_end": 302,
+      "description": "Client ban power"
+    },
+    {
+      "name": "i_client_needed_ban_power",
+      "id": 280,
+      "group_id_end": 302,
+      "description": "Needed client ban power"
+    },
+    {
+      "name": "i_client_move_power",
+      "id": 281,
+      "group_id_end": 302,
+      "description": "Client move power"
+    },
+    {
+      "name": "i_client_needed_move_power",
+      "id": 282,
+      "group_id_end": 302,
+      "description": "Needed client move power"
+    },
+    {
+      "name": "i_client_complain_power",
+      "id": 283,
+      "group_id_end": 302,
+      "description": "Complain power"
+    },
+    {
+      "name": "i_client_needed_complain_power",
+      "id": 284,
+      "group_id_end": 302,
+      "description": "Needed complain power"
+    },
+    {
+      "name": "b_client_complain_list",
+      "id": 285,
+      "group_id_end": 302,
+      "description": "Show complain list"
+    },
+    {
+      "name": "b_client_complain_delete_own",
+      "id": 286,
+      "group_id_end": 302,
+      "description": "Delete own complains"
+    },
+    {
+      "name": "b_client_complain_delete",
+      "id": 287,
+      "group_id_end": 302,
+      "description": "Delete complains"
+    },
+    {
+      "name": "b_client_ban_list",
+      "id": 288,
+      "group_id_end": 302,
+      "description": "Show banlist"
+    },
+    {
+      "name": "b_client_ban_list_global",
+      "id": 289,
+      "group_id_end": 302,
+      "description": "Show banlist globaly"
+    },
+    {
+      "name": "b_client_ban_trigger_list",
+      "id": 290,
+      "group_id_end": 302,
+      "description": "Show trigger banlist"
+    },
+    {
+      "name": "b_client_ban_create",
+      "id": 291,
+      "group_id_end": 302,
+      "description": "Add a ban"
+    },
+    {
+      "name": "b_client_ban_create_global",
+      "id": 292,
+      "group_id_end": 302,
+      "description": "Allow to create global bans"
+    },
+    {
+      "name": "b_client_ban_name",
+      "id": 293,
+      "group_id_end": 302,
+      "description": "Allows the client to ban a client by name"
+    },
+    {
+      "name": "b_client_ban_ip",
+      "id": 294,
+      "group_id_end": 302,
+      "description": "Allows the client to ban a client by ip"
+    },
+    {
+      "name": "b_client_ban_hwid",
+      "id": 295,
+      "group_id_end": 302,
+      "description": "Allows the client to ban a client hardware id"
+    },
+    {
+      "name": "b_client_ban_edit",
+      "id": 296,
+      "group_id_end": 302,
+      "description": "Allow to edit bans"
+    },
+    {
+      "name": "b_client_ban_edit_global",
+      "id": 297,
+      "group_id_end": 302,
+      "description": "Allow to edit global bans"
+    },
+    {
+      "name": "b_client_ban_delete_own",
+      "id": 298,
+      "group_id_end": 302,
+      "description": "Delete own bans"
+    },
+    {
+      "name": "b_client_ban_delete",
+      "id": 299,
+      "group_id_end": 302,
+      "description": "Delete bans"
+    },
+    {
+      "name": "b_client_ban_delete_own_global",
+      "id": 300,
+      "group_id_end": 302,
+      "description": "Delete own global bans"
+    },
+    {
+      "name": "b_client_ban_delete_global",
+      "id": 301,
+      "group_id_end": 302,
+      "description": "Delete global bans"
+    },
+    {
+      "name": "i_client_ban_max_bantime",
+      "id": 302,
+      "group_id_end": 302,
+      "description": "Max bantime"
+    },
+    {
+      "name": "i_client_private_textmessage_power",
+      "id": 303,
+      "group_id_end": 316,
+      "description": "Client private message power"
+    },
+    {
+      "name": "i_client_needed_private_textmessage_power",
+      "id": 304,
+      "group_id_end": 316,
+      "description": "Needed client private message power"
+    },
+    {
+      "name": "b_client_even_textmessage_send",
+      "id": 305,
+      "group_id_end": 316,
+      "description": "Allows the client to send text messages to himself"
+    },
+    {
+      "name": "b_client_server_textmessage_send",
+      "id": 306,
+      "group_id_end": 316,
+      "description": "Send text messages to virtual server"
+    },
+    {
+      "name": "b_client_channel_textmessage_send",
+      "id": 307,
+      "group_id_end": 316,
+      "description": "Send text messages to channel"
+    },
+    {
+      "name": "b_client_offline_textmessage_send",
+      "id": 308,
+      "group_id_end": 316,
+      "description": "Send offline messages to clients"
+    },
+    {
+      "name": "i_client_talk_power",
+      "id": 309,
+      "group_id_end": 316,
+      "description": "Client talk power"
+    },
+    {
+      "name": "i_client_needed_talk_power",
+      "id": 310,
+      "group_id_end": 316,
+      "description": "Needed client talk power"
+    },
+    {
+      "name": "i_client_poke_power",
+      "id": 311,
+      "group_id_end": 316,
+      "description": "Client poke power"
+    },
+    {
+      "name": "i_client_needed_poke_power",
+      "id": 312,
+      "group_id_end": 316,
+      "description": "Needed client poke power"
+    },
+    {
+      "name": "i_client_poke_max_clients",
+      "id": 313,
+      "group_id_end": 316,
+      "description": "Max amount of clients which could be poked at once"
+    },
+    {
+      "name": "b_client_set_flag_talker",
+      "id": 314,
+      "group_id_end": 316,
+      "description": "Set the talker flag for clients and allow them to speak"
+    },
+    {
+      "name": "i_client_whisper_power",
+      "id": 315,
+      "group_id_end": 316,
+      "description": "Client whisper power"
+    },
+    {
+      "name": "i_client_needed_whisper_power",
+      "id": 316,
+      "group_id_end": 316,
+      "description": "Client needed whisper power"
+    },
+    {
+      "name": "b_video_screen",
+      "id": 317,
+      "group_id_end": 341,
+      "description": "Client can show his screen"
+    },
+    {
+      "name": "b_video_camera",
+      "id": 318,
+      "group_id_end": 341,
+      "description": "Client can show his video camera"
+    },
+    {
+      "name": "i_video_max_kbps",
+      "id": 319,
+      "group_id_end": 341,
+      "description": "The maximal bandwidth used by the client to transmit video"
+    },
+    {
+      "name": "i_video_max_streams",
+      "id": 320,
+      "group_id_end": 341,
+      "description": "The maximal number of streams a client can simultaneously receive"
+    },
+    {
+      "name": "i_video_max_screen_streams",
+      "id": 321,
+      "group_id_end": 341,
+      "description": "The maximal number of video streams a client can simultaneously receive"
+    },
+    {
+      "name": "i_video_max_camera_streams",
+      "id": 322,
+      "group_id_end": 341,
+      "description": "The maximal number of camera streams a client can simultaneously receive"
+    },
+    {
+      "name": "b_client_modify_description",
+      "id": 323,
+      "group_id_end": 341,
+      "description": "Edit a clients description"
+    },
+    {
+      "name": "b_client_modify_own_description",
+      "id": 324,
+      "group_id_end": 341,
+      "description": "Allow client to edit own description"
+    },
+    {
+      "name": "b_client_use_bbcode_any",
+      "id": 325,
+      "group_id_end": 341,
+      "description": "Allows the client to use any bbcodes"
+    },
+    {
+      "name": "b_client_use_bbcode_url",
+      "id": 326,
+      "group_id_end": 341,
+      "description": "Allows the client to use url bbcode"
+    },
+    {
+      "name": "b_client_use_bbcode_image",
+      "id": 327,
+      "group_id_end": 341,
+      "description": "Allows the client to use img bbcode"
+    },
+    {
+      "name": "b_client_modify_dbproperties",
+      "id": 328,
+      "group_id_end": 341,
+      "description": "Edit a clients properties in the sql"
+    },
+    {
+      "name": "b_client_delete_dbproperties",
+      "id": 329,
+      "group_id_end": 341,
+      "description": "Delete a clients properties in the sql"
+    },
+    {
+      "name": "b_client_create_modify_serverquery_login",
+      "id": 330,
+      "group_id_end": 341,
+      "description": "Create or modify own ServerQuery account"
+    },
+    {
+      "name": "b_client_query_create",
+      "id": 331,
+      "group_id_end": 341,
+      "description": "Create a ServerQuery account for any user"
+    },
+    {
+      "name": "b_client_query_create_own",
+      "id": 332,
+      "group_id_end": 341,
+      "description": "Create your own ServerQuery account"
+    },
+    {
+      "name": "b_client_query_list",
+      "id": 333,
+      "group_id_end": 341,
+      "description": "List all ServerQuery accounts"
+    },
+    {
+      "name": "b_client_query_list_own",
+      "id": 334,
+      "group_id_end": 341,
+      "description": "List all own ServerQuery accounts"
+    },
+    {
+      "name": "b_client_query_rename",
+      "id": 335,
+      "group_id_end": 341,
+      "description": "Rename a ServerQuery account"
+    },
+    {
+      "name": "b_client_query_rename_own",
+      "id": 336,
+      "group_id_end": 341,
+      "description": "Rename the own ServerQuery account"
+    },
+    {
+      "name": "b_client_query_change_password",
+      "id": 337,
+      "group_id_end": 341,
+      "description": "Change a server query accounts password"
+    },
+    {
+      "name": "b_client_query_change_own_password",
+      "id": 338,
+      "group_id_end": 341,
+      "description": "Change a query accounts own password"
+    },
+    {
+      "name": "b_client_query_change_password_global",
+      "id": 339,
+      "group_id_end": 341,
+      "description": "Change a global query accounts own password"
+    },
+    {
+      "name": "b_client_query_delete",
+      "id": 340,
+      "group_id_end": 341,
+      "description": "Delete a query accounts password"
+    },
+    {
+      "name": "b_client_query_delete_own",
+      "id": 341,
+      "group_id_end": 341,
+      "description": "Delete own query accounts password"
+    },
+    {
+      "name": "b_ft_ignore_password",
+      "id": 342,
+      "group_id_end": 359,
+      "description": "Browse files without channel password"
+    },
+    {
+      "name": "b_ft_transfer_list",
+      "id": 343,
+      "group_id_end": 359,
+      "description": "Retrieve list of running filetransfers"
+    },
+    {
+      "name": "i_ft_file_upload_power",
+      "id": 344,
+      "group_id_end": 359,
+      "description": "File upload power"
+    },
+    {
+      "name": "i_ft_needed_file_upload_power",
+      "id": 345,
+      "group_id_end": 359,
+      "description": "Needed file upload power"
+    },
+    {
+      "name": "i_ft_file_download_power",
+      "id": 346,
+      "group_id_end": 359,
+      "description": "File download power"
+    },
+    {
+      "name": "i_ft_needed_file_download_power",
+      "id": 347,
+      "group_id_end": 359,
+      "description": "Needed file download power"
+    },
+    {
+      "name": "i_ft_file_delete_power",
+      "id": 348,
+      "group_id_end": 359,
+      "description": "File delete power"
+    },
+    {
+      "name": "i_ft_needed_file_delete_power",
+      "id": 349,
+      "group_id_end": 359,
+      "description": "Needed file delete power"
+    },
+    {
+      "name": "i_ft_file_rename_power",
+      "id": 350,
+      "group_id_end": 359,
+      "description": "File rename power"
+    },
+    {
+      "name": "i_ft_needed_file_rename_power",
+      "id": 351,
+      "group_id_end": 359,
+      "description": "Needed file rename power"
+    },
+    {
+      "name": "i_ft_file_browse_power",
+      "id": 352,
+      "group_id_end": 359,
+      "description": "File browse power"
+    },
+    {
+      "name": "i_ft_needed_file_browse_power",
+      "id": 353,
+      "group_id_end": 359,
+      "description": "Needed file browse power"
+    },
+    {
+      "name": "i_ft_directory_create_power",
+      "id": 354,
+      "group_id_end": 359,
+      "description": "Create directory power"
+    },
+    {
+      "name": "i_ft_needed_directory_create_power",
+      "id": 355,
+      "group_id_end": 359,
+      "description": "Needed create directory power"
+    },
+    {
+      "name": "i_ft_quota_mb_download_per_client",
+      "id": 356,
+      "group_id_end": 359,
+      "description": "Download quota per client in MByte"
+    },
+    {
+      "name": "i_ft_quota_mb_upload_per_client",
+      "id": 357,
+      "group_id_end": 359,
+      "description": "Upload quota per client in MByte"
+    },
+    {
+      "name": "i_ft_max_bandwidth_download",
+      "id": 358,
+      "group_id_end": 359,
+      "description": "Maximal download bandwidth allowed for the client"
+    },
+    {
+      "name": "i_ft_max_bandwidth_upload",
+      "id": 359,
+      "group_id_end": 359,
+      "description": "Maximal download bandwidth allowed for the client"
+    }
+  ]
+}

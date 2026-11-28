@@ -1,0 +1,120 @@
+# Plantilla «Gamer» incluida con el Bot Edicion (plan 3.7).
+# Aplica en modo merge o exact con la tool `template_apply` (Fase 5).
+#
+# Qué crea: lobby de entrada, zona de juegos con una sala por juego y dos
+# subcanales por juego, y una zona de staff protegida con contraseña y talk
+# power mínimo. Grupos de servidor VIP y Moderador + grupo de canal
+# Organizador. En modo exact, el canal por defecto del servidor y su
+# subtree SIEMPRE sobreviven (regla G1).
+#
+# Todos los nombres de permiso se validan contra el catálogo del servidor
+# (perm_list). El schema completo está documentado en `template_apply` y en
+# crates/bed-core/src/templates.rs.
+
+[template]
+name = "Gamer community"
+description_en = "Gaming community layout: game rooms with sub-channels, a password-protected staff area, and VIP/Moderator server groups plus a channel-organizer group."
+description_es = "Estructura de comunidad gamer: salas por juego con subcanales, zona de staff con contraseña, grupos de servidor VIP y Moderador y un grupo de canal organizador."
+
+[server]
+# Se aplica en ambos modos; requiere confirmación (serveredit es destructivo).
+virtualserver_name = "Gamer Community"
+
+# ---- Canales ---------------------------------------------------------------
+# `permanent = false` crea canales SEMI-permanentes (sobreviven a reinicios,
+# se vacían solos). Las salas «Sala N» son de paso; las raíces, permanentes.
+
+[[channel]]
+path = "Lobby"
+topic = "Welcome — pick a game room / Bienvenido, elige una sala"
+permanent = true
+max_clients = 50
+
+[[channel]]
+path = "Juegos"
+topic = "Game rooms"
+
+[[channel]]
+path = "Juegos/CS2"
+topic = "Counter-Strike 2"
+max_clients = 32
+
+[[channel]]
+path = "Juegos/CS2/Sala 1"
+permanent = false
+max_clients = 8
+
+[[channel]]
+path = "Juegos/CS2/Sala 2"
+permanent = false
+max_clients = 8
+
+[[channel]]
+path = "Juegos/Valorant"
+topic = "Valorant"
+max_clients = 32
+
+[[channel]]
+path = "Juegos/Valorant/Sala 1"
+permanent = false
+max_clients = 8
+
+[[channel]]
+path = "Juegos/Valorant/Sala 2"
+permanent = false
+max_clients = 8
+
+[[channel]]
+path = "Juegos/Minecraft"
+topic = "Minecraft"
+max_clients = 32
+
+[[channel]]
+path = "Juegos/Minecraft/Sala 1"
+permanent = false
+max_clients = 8
+
+[[channel]]
+path = "Juegos/Minecraft/Sala 2"
+permanent = false
+max_clients = 8
+
+# Solo escritura: la contraseña nunca vuelve a leerse del servidor. CÁMBIALA.
+[[channel]]
+path = "Staff"
+topic = "Staff only"
+password = "cambia-esta-clave"
+needed_talk_power = 10
+
+# ---- Grupos de servidor (nivel 1) ------------------------------------------
+
+[[server_group]]
+name = "VIP"
+type_ = 1
+perms = { b_channel_create_temporary = 1, i_channel_max_depth = 2, b_channel_join_permanent = 1, i_client_talk_power = 25, b_client_use_reserved_slot = 1 }
+
+# Moderación sin kick/ban: mensajería, talk power y entrar/suscribir todo.
+[[server_group]]
+name = "Moderador"
+type_ = 1
+perms = { b_client_server_textmessage_send = 1, b_client_channel_textmessage_send = 1, i_client_talk_power = 30, b_client_force_push_to_talk = 1, i_channel_subscribe_power = 10, i_channel_join_power = 10 }
+
+# ---- Grupos de canal (nivel 4) ---------------------------------------------
+
+# Asigna este grupo a un cliente DENTRO de un canal con [[assignment]].
+[[channel_group]]
+name = "Organizador"
+perms = { i_client_talk_power = 20, b_client_channel_textmessage_send = 1, i_channel_subscribe_power = 10 }
+
+# ---- Miembros y asignaciones (intención; se resuelven al planificar) -------
+# Ejemplo (descomenta y ajusta el nickname real; el cliente debe existir en
+# el servidor para que el plan lo resuelva):
+#
+# [[member]]
+# group = "VIP"
+# nickname = "Alicia"
+#
+# [[assignment]]
+# channel = "Staff"
+# group = "Organizador"
+# nickname = "Alicia"

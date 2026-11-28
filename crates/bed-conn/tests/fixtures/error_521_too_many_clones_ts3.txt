@@ -1,0 +1,3 @@
+# fixture: error_521_too_many_clones · mode: ts3 · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+error id=521 msg=too\smany\sclones\salready\sconnected extra_msg=too\smany\sclones\sconnected\s(ip)

@@ -1,0 +1,7 @@
+# Fijación del fork vendido (D3): tarball de un commit concreto de ReSpeak/tsclientlib.
+# Formato: líneas KEY=VALUE (repo, commit, url, sha256); las que empiezan con # se ignoran.
+# Regenerar con: cargo run -p xtask -- vendor
+repo=ReSpeak/tsclientlib
+commit=ee3bc6f45a7137db7793ba5593a321df400d53e5
+url=https://github.com/ReSpeak/tsclientlib/archive/ee3bc6f45a7137db7793ba5593a321df400d53e5.tar.gz
+sha256=d81ea21d741537f2cb222985a7f6c4102347495803939000749ad0b1e019b61d

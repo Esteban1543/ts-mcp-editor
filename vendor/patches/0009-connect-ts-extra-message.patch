@@ -1,0 +1,33 @@
+# Carry the `extra_msg=` of handshake refusals in Error::ConnectTs.
+#
+# TeaSpeak 1.6 answers some connection refusals with an `extra_msg` that
+# identifies the exact check that failed, e.g. error 521:
+#   error id=521 msg=too\smany\sclones\salready\sconnected
+#          extra_msg=too\smany\sclones\sconnected\s(ip)
+# The "(ip)" suffix is the only way to tell the IP-clone check from the
+# hwid/uid ones (task 0.4 evidence: the fixture refuses guest connections
+# counting co-IP connections from the last ~30 s). Patch 0008 kept only
+# `msg=`; this patch adds the `extra_msg` so callers (and the capability
+# fixtures) can persist the byte-faithful refusal line.
+--- a/tsclientlib/src/lib.rs
++++ b/tsclientlib/src/lib.rs
+@@ -102,6 +102,11 @@
+ 		/// The `msg=` content of the server's `error` command, if it was
+ 		/// readable (TeaSpeak compatibility).
+ 		message: String,
++		/// The `extra_msg=` content of the server's `error` command, if any
++		/// (TeaSpeak compatibility: error 521 carries
++		/// `too many clones already connected (ip)`, which identifies the
++		/// clone check that failed).
++		extra_message: String,
+ 	},
+ 	#[error("File transfer failed: {0}")]
+ 	FiletransferIo(#[source] std::io::Error),
+@@ -621,6 +626,7 @@
+ 					return Err(Error::ConnectTs {
+ 						id: e.id,
+ 						message: e.message.clone(),
++						extra_message: e.extra_message.clone().unwrap_or_default(),
+ 					});
+ 				}
+ 				Ok(InMessage::InitServer(initserver)) => {

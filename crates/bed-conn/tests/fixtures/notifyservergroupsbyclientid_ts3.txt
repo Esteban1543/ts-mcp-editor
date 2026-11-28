@@ -1,0 +1,4 @@
+# fixture: notifyservergroupsbyclientid · mode: ts3 · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+notifyservergroupsbyclientid name=Server\sAdmin sgid=9 cldbid=4|name=[mcp-test]\sgrp\srenamed sgid=37 cldbid=4
+error id=0 msg=ok return_code=39

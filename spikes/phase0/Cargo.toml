@@ -1,0 +1,30 @@
+# Spike de conexión FASE 0 (tareas 0.2 y 0.3): demostrar que el fork vendido de
+# tsclientlib conecta como GUEST a TeaSpeak local en modo TS3 y en modo
+# TeaClient (-teaspeak), y (0.3) que puede enrolarse como Server Admin
+# consumiendo la privilege key por el protocolo de cliente. NO es código de
+# producción: solo evidencia para la decisión GO/NO-GO del plan.
+[package]
+name = "phase0-spike"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Fork vendido (decisión D3): el flag -teaspeak y la tolerancia TeaSpeak
+# viven en vendor/patches/*.patch, no aquí.
+tsclientlib = { path = "../../vendor/tsclientlib/tsclientlib", default-features = false }
+# Mismo árbol vendido: da acceso a OutCommand para enviar comandos crudos con
+# return_code (patrón que la tarea 0.4 necesita; ver README "Enrollment").
+tsproto-packets = { path = "../../vendor/tsclientlib/utils/tsproto-packets" }
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+
+[[bin]]
+name = "phase0-spike"
+path = "src/main.rs"

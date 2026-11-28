@@ -1,0 +1,6 @@
+# fixture: error_3857_token_use_limit · mode: ts3 · server: TeaSpeak 1.5.6 [Build: 1622030009] (tarea 0.4)
+# redacted: token= / UIDs / IPs → REDACTED; estructura byte-fiel al cable
+# nota: línea corregida por el orquestador (tarea 1.0 detectó que el spike guardó
+# el error ok del return_code; el error real del reúso de key está documentado en
+# .data/phase0/enrollment.json y spikes/phase0/src/caps/session.rs)
+error id=3857 msg=token\shas\sreached\sits\suse\slimit

@@ -1,0 +1,186 @@
+# Add the -teaspeak client flag (TeaClient identification).
+#
+# TeaSpeak recognizes its own clients by a `-teaspeak` flag (an argument
+# without value) inside the clientinitiv command; the server then answers
+# the handshake with `teaspeak=1` (confirmed by the TeaSpeak author in
+# ReSpeak/tsclientlib issue #12). Exposed as
+# tsclientlib::ConnectOptions::teaspeak_client(bool). The reply flag is
+# parsed and logged so callers can verify the mode was accepted.
+diff -ruN a/tsclientlib/src/lib.rs b/tsclientlib/src/lib.rs
+--- a/tsclientlib/src/lib.rs	2026-11-25 21:15:11.271844922 +0000
++++ b/tsclientlib/src/lib.rs	2026-11-25 21:14:18.141609530 +0000
+@@ -391,6 +391,7 @@
+ 			log_commands: false,
+ 			log_packets: false,
+ 			log_udp_packets: false,
++			teaspeak_client: false,
+ 		}
+ 	}
+ 
+@@ -490,6 +491,8 @@
+ 		);
+ 		let mut client =
+ 			client::Client::new(addr, socket, options.identity.as_ref().unwrap().key().clone());
++		// TeaSpeak compatibility: flag ourselves as a TeaSpeak client.
++		client.set_teaspeak_client(options.teaspeak_client);
+ 
+ 		// Logging
+ 		tsproto::log::add_logger(
+@@ -1705,6 +1708,9 @@
+ 	log_commands: bool,
+ 	log_packets: bool,
+ 	log_udp_packets: bool,
++	/// TeaSpeak compatibility: send the `-teaspeak` flag in
++	/// `clientinitiv` to identify as a TeaSpeak client.
++	teaspeak_client: bool,
+ }
+ 
+ impl ConnectOptions {
+@@ -2001,6 +2007,21 @@
+ 		self
+ 	}
+ 
++	/// Identify as a TeaSpeak client (TeaSpeak compatibility).
++	///
++	/// Sends the `-teaspeak` flag in the `clientinitiv` command during the
++	/// UDP handshake. TeaSpeak servers answer with `teaspeak=1` and treat
++	/// the connection as a TeaSpeak/TeaClient connection instead of a
++	/// TeamSpeak 3 one.
++	///
++	/// # Default
++	/// `false`
++	#[inline]
++	pub fn teaspeak_client(mut self, teaspeak_client: bool) -> Self {
++		self.teaspeak_client = teaspeak_client;
++		self
++	}
++
+ 	#[inline]
+ 	pub fn get_address(&self) -> &ServerAddress { &self.address }
+ 	#[inline]
+@@ -2039,4 +2060,6 @@
+ 	pub fn get_log_packets(&self) -> bool { self.log_packets }
+ 	#[inline]
+ 	pub fn get_log_udp_packets(&self) -> bool { self.log_udp_packets }
++	#[inline]
++	pub fn get_teaspeak_client(&self) -> bool { self.teaspeak_client }
+ }
+diff -ruN a/tsproto/src/client.rs b/tsproto/src/client.rs
+--- a/tsproto/src/client.rs	2026-11-25 21:15:03.726642752 +0000
++++ b/tsproto/src/client.rs	2026-11-25 21:14:18.141238113 +0000
+@@ -79,13 +79,26 @@
+ pub struct Client {
+ 	con: Connection,
+ 	pub private_key: EccKeyPrivP256,
++	/// TeaSpeak compatibility: send the `-teaspeak` flag in the
++	/// `clientinitiv` command to identify as a TeaSpeak client.
++	teaspeak_client: bool,
+ }
+ 
+ impl Client {
+ 	pub fn new(
+ 		address: SocketAddr, udp_socket: Box<dyn Socket + Send>, private_key: EccKeyPrivP256,
+ 	) -> Self {
+-		Self { con: Connection::new(true, address, udp_socket), private_key }
++		Self {
++			con: Connection::new(true, address, udp_socket),
++			private_key,
++			teaspeak_client: false,
++		}
++	}
++
++	/// TeaSpeak compatibility: identify as a TeaSpeak client by sending
++	/// the `-teaspeak` flag in `clientinitiv`.
++	pub fn set_teaspeak_client(&mut self, enabled: bool) {
++		self.teaspeak_client = enabled;
+ 	}
+ 
+ 	async fn get_init(&mut self, init_steps: &[u8]) -> Result<InS2CInitBuf> {
+@@ -343,6 +356,7 @@
+ 						// Send next init packet
+ 						self.send_packet(OutC2SInit4::new(
+ 							version, &x, &n, level, &random2, &y, &alpha, &omega, &ip,
++							self.teaspeak_client,
+ 						))?;
+ 					}
+ 					_ => {
+@@ -368,6 +382,10 @@
+ 				));
+ 			}
+ 
++			// TeaSpeak compatibility: servers answer with `teaspeak=1` when the
++			// client identified itself as a TeaSpeak client with the
++			// `-teaspeak` flag in `clientinitiv`.
++			let mut teaspeak = false;
+ 			let mut l = None;
+ 			let mut beta_vec = None;
+ 			let mut server_key = None;
+@@ -380,6 +398,9 @@
+ 						return Err(Error::MultipleCommands("initivexpand2"));
+ 					}
+ 					CommandItem::Argument(arg) => match arg.name() {
++						b"teaspeak" => {
++							teaspeak = arg.value().get_raw() == b"1";
++						}
+ 						b"l" => {
+ 							l = Some(
+ 								BASE64_STANDARD
+@@ -456,6 +477,9 @@
+ 					algs::compute_iv_mac_orig(&alpha, &beta, &self.private_key, &server_key);
+ 				self.con.params =
+ 					Some(ConnectedParams::new(server_key, SharedIv::ProtocolOrig(iv), mac));
++				if teaspeak {
++					info!("Server confirmed TeaSpeak client mode (teaspeak=1 in initivexpand)");
++				}
+ 				// No clientek packet in the pre-3.1 protocol.
+ 				clientek_id = None;
+ 			} else {
+@@ -492,6 +516,9 @@
+ 			let (iv, mac) = algs::compute_iv_mac(&alpha, &beta, &ek, &server_ek);
+ 			self.con.params =
+ 				Some(ConnectedParams::new(server_key, SharedIv::Protocol31(iv), mac));
++			if teaspeak {
++				info!("Server confirmed TeaSpeak client mode (teaspeak=1 in initivexpand2)");
++			}
+ 
+ 			// Send clientek
+ 			let ek_pub = ek.to_pub();
+diff -ruN a/utils/tsproto-packets/src/packets.rs b/utils/tsproto-packets/src/packets.rs
+--- a/utils/tsproto-packets/src/packets.rs	2026-11-25 21:15:11.268615942 +0000
++++ b/utils/tsproto-packets/src/packets.rs	2026-11-25 21:03:39.426898162 +0000
+@@ -1063,9 +1063,12 @@
+ }
+ 
+ impl OutC2SInit4 {
++	/// `teaspeak` appends the `-teaspeak` flag to the `clientinitiv`
++	/// command, which tells a TeaSpeak server that this client speaks
++	/// the TeaSpeak protocol (the server answers with `teaspeak=1`).
+ 	pub fn new(
+ 		version: u32, x: &[u8; 64], n: &[u8; 64], level: u32, random2: &[u8; 100], y: &[u8; 64],
+-		alpha: &[u8], omega: &[u8], ip: &str,
++		alpha: &[u8], omega: &[u8], ip: &str, teaspeak: bool,
+ 	) -> OutPacket {
+ 		let mut res = OutPacket::new_with_dir(Direction::C2S, Flags::empty(), PacketType::Init);
+ 		res.mac().copy_from_slice(b"TS3INIT1");
+@@ -1079,13 +1082,17 @@
+ 		content.write_all(random2).unwrap();
+ 		content.write_all(y).unwrap();
+ 		let ip = if ip.is_empty() { String::new() } else { format!("={}", ip) };
++		// TeaSpeak compatibility: TeaClient sends the flag `-teaspeak` (an
++		// argument without value) at the end of the clientinitiv command.
++		let teaspeak_flag = if teaspeak { " -teaspeak" } else { "" };
+ 		content
+ 			.write_all(
+ 				format!(
+-					"clientinitiv alpha={} omega={} ot=1 ip{}",
+-					BASE64_STANDARD.encode(alpha),
+-					BASE64_STANDARD.encode(omega),
+-					ip
++					"clientinitiv alpha={} omega={} ot=1 ip{}{}",
++						BASE64_STANDARD.encode(alpha),
++						BASE64_STANDARD.encode(omega),
++						ip,
++						teaspeak_flag,
+ 				)
+ 				.as_bytes(),
+ 			)
