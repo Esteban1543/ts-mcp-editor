@@ -195,12 +195,10 @@ pub struct ServeArgs {
     /// `server_connect`).
     #[arg(long)]
     pub profile: Option<String>,
-    /// Dirección HTTP de escucha (0.4.0): un valor EXPLÍCITO gana; si no se
-    /// pasa, el servidor escucha en `0.0.0.0:<BOT_EDICION_PORT>` (default
-    /// 8765 — el contenedor mapea el puerto). Quien corra el binario en el
-    /// HOST y quiera quedarse en loopback debe usar `--bind 127.0.0.1:8765`.
-    /// `BOT_EDICION_BIND_IP` NO la lee este binario: es cosa del compose de
-    /// entrega (interfaz del host donde Docker publica el puerto).
+    /// Si no se pasa, el servidor escucha en `0.0.0.0:<BOT_EDICION_PORT>` (default
+    /// 8765); el compose publica ese puerto como `"${PORT}:${PORT}"` en todas
+    /// las interfaces. Quien corra el binario en el HOST y quiera quedarse en
+    /// loopback debe usar `--bind 127.0.0.1:8765`.
     #[arg(long)]
     pub bind: Option<String>,
     /// Transporte stdio (para clientes MCP sin HTTP): el protocolo MCP va

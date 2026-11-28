@@ -5,10 +5,10 @@ use std::process::Command;
 
 use crate::check;
 
-/// Excluidos del backup: generados (D14), secretos (.env de dev Y el
-/// deploy/.env de producción con la key del MCP, 0.4.0) y los data dirs
-/// con SECRETOS (identidades age y master.key): el `.data/` del desarrollo
-/// y los volúmenes `./data` y `./deploy/data` del compose de entrega.
+/// Excluidos del backup: generados (D14), secretos (el .env de producción
+/// y el .env.dev de dev con la key del MCP) y los data dirs con SECRETOS
+/// (identidades age y master.key): el `.data/` del desarrollo y el volumen
+/// `./.data` del compose de la raíz.
 const EXCLUDES: &[&str] = &[
     "./target",
     "./.cache",
@@ -16,9 +16,8 @@ const EXCLUDES: &[&str] = &[
     "./.backups",
     "./dist",
     "./.env",
-    "./deploy/.env",
+    "./.env.dev",
     "./data",
-    "./deploy/data",
 ];
 
 pub fn run() -> Result<(), String> {

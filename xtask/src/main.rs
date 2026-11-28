@@ -13,9 +13,9 @@ const USAGE: &str = "uso: cargo run -p xtask -- <comando>
 
 comandos:
   backup   crea ./.backups/bot-edicion-<ts>.tar.gz del proyecto, excluyendo
-           target/ .cache/ .data/ .backups/ dist/ data/ deploy/data/ y .env
-           (decisión D19; data/ y deploy/data/ llevan master.key e
-           identidades age del compose de entrega)
+           target/ .cache/ .data/ .backups/ dist/ data/ .env y .env.dev
+           (decisión D19; data/ lleva master.key e identidades age del
+           compose de la raíz)
    live    suites LIVE en serie (--test-threads=1): bed-conn, bed-core y
            bot-edicion; exige el fixture arriba
            (docker compose -f dev.compose.yml up -d teaspeak)

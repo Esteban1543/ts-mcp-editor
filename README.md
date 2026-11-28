@@ -59,32 +59,34 @@ documentado en [docs/release.md](docs/release.md).
 
 ## Despliegue
 
-La vía soportada es Docker Compose con el `compose.yaml` de la RAÍZ del
-repo + `deploy/.env` (plantilla en `deploy/.env.example`; guía paso a paso
-en [deploy/README.md](deploy/README.md)). El compose define el proyecto
-`bot-edicion`, construye la imagen desde `docker/Dockerfile`, carga
-`deploy/.env` vía `env_file`, publica el puerto fijo `127.0.0.1:8765` y
-guarda el estado en `./.data/bot-edicion` (usuario 1000:1000, root
-filesystem read-only, `cap_drop: ALL`, `no-new-privileges`, `init` y
+La vía soportada es Docker Compose estilo n8n con el `compose.yaml` de la
+RAÍZ del repo, que lee el `.env` de la raíz (plantilla `.env.example`;
+guía paso a paso en [docs/deploy.md](docs/deploy.md)). El compose define
+`container_name: bot-edicion`, construye la imagen desde
+`docker/Dockerfile`, inyecta las variables del `.env` por `environment:`
+con `${...}`, publica el puerto `"${PORT}:${PORT}"` (lo elige
+`BOT_EDICION_PORT` del `.env`) en todas las interfaces y guarda el estado
+en `./.data/bot-edicion` (usuario 1000:1000, root filesystem read-only,
+`cap_drop: ALL`, `no-new-privileges`, `init`, `restart: always` y
 healthcheck incluidos):
 
-1. Copia la plantilla y dale permiso 600: `cp deploy/.env.example
-   deploy/.env && chmod 600 deploy/.env`.
+1. Copia la plantilla y dale permiso 600: `cp .env.example .env && chmod
+   600 .env` (la plantilla ya trae `PORT=8765` y `HTTPS_ONLY=true`).
 2. Genera la key Bearer OBLIGATORIA del endpoint MCP y fíjala como
    `BOT_EDICION_HTTP_TOKEN`: `openssl rand -hex 32`. Sin una key válida
    (≥32 caracteres) el servicio **se niega a arrancar**.
-3. Para acceso remoto activa `BOT_EDICION_HTTPS_ONLY=true` y pon TU proxy
+3. Para acceso remoto deja `BOT_EDICION_HTTPS_ONLY=true` y pon TU proxy
    reverse delante (nginx/Caddy/Cloudflare) terminando TLS y enviando
    `X-Forwarded-Proto: https`; acota los proxies de confianza con
    `BOT_EDICION_TRUSTED_PROXIES` (IPs/CIDRs). El bot nunca hace TLS.
-4. Arranca y comprueba: `docker compose up --build -d && docker compose
-   ps` → debe acabar en `(healthy)`.
+4. Arranca y comprueba: `doco-up` (= `docker compose up --build -d`) y
+   `docker compose ps` → debe acabar en `(healthy)`.
 
 Operación diaria (el alias `doco-up` del dueño es exactamente el paso 4
 más el tail de logs):
 
 ```bash
-docker compose up --build -d        # arrancar / actualizar
+doco-up                             # arrancar / actualizar
 docker compose logs -f --tail 100   # seguir el log
 docker compose restart              # reiniciar
 docker compose down                 # parar (los datos siguen en ./.data/bot-edicion)
@@ -92,7 +94,7 @@ docker compose down                 # parar (los datos siguen en ./.data/bot-edi
 
 No hay registry ni imagen publicada: `docker compose pull` no aplica — la
 imagen se construye en local en cada arranque. Actualizar producción =
-`git pull && docker compose up --build -d`; volver atrás = `git checkout
+`git pull && doco-up`; volver atrás = `git checkout
 <tag> && docker compose up --build -d` (sólo tags posteriores al compose
 raíz; `v1.0.0` se restaura con el contenedor manual de
 [docs/troubleshooting.md](docs/troubleshooting.md)).
@@ -100,7 +102,8 @@ raíz; `v1.0.0` se restaura con el contenedor manual de
 ## Conexión desde una IA
 
 Endpoint MCP: `http://127.0.0.1:8765/mcp` (local; el compose publica el
-puerto fijo `127.0.0.1:8765`) o tu URL pública HTTPS detrás del proxy. Cabecera
+puerto `"${PORT}:${PORT}"` elegido por `BOT_EDICION_PORT` en el `.env`) o
+tu URL pública HTTPS detrás del proxy. Cabecera
 SIEMPRE: `Authorization: Bearer <TU-KEY>` con la key de
 `BOT_EDICION_HTTP_TOKEN`.
 
@@ -122,7 +125,7 @@ Ejemplo con OpenCode (`opencode.json`):
 
 Configuración concreta para otros clientes (Claude Desktop/Code, Cursor,
 VS Code, stdio, MCP Inspector) y quickstart de primera sesión:
-[deploy/README.md](deploy/README.md). El enroll inicial se hace desde la
+[docs/deploy.md](docs/deploy.md). El enroll inicial se hace desde la
 propia IA con `server_connect` usando una privilege key de Server Admin de
 un solo uso (se consume y jamás se guarda ni se loguea).
 
@@ -155,7 +158,7 @@ Modelo de amenazas, riesgos residuales y endurecimiento operativo:
 | [docs/capabilities.md](docs/capabilities.md) | Matriz de capacidades del protocolo (evidencia Fase 0) |
 | [docs/mode-comparison.md](docs/mode-comparison.md) | Comparación de modos `teaspeak` vs `ts3` |
 | [docs/phase0-report.md](docs/phase0-report.md) | Informe GO/NO-GO de la Fase 0 |
-| [deploy/README.md](deploy/README.md) | Guía de instalación y uso para quien despliega |
+| [docs/deploy.md](docs/deploy.md) | Guía de instalación y uso para quien despliega |
 | [vendor/README.md](vendor/README.md) · [vendor/NOTICE](vendor/NOTICE) | El fork vendido: parches, regeneración y atribuciones |
 
 ## Licencia

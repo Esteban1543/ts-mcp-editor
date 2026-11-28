@@ -341,7 +341,7 @@ reconstruye y conecta tras regenerar (evidencia en
 
 `--mode real-enroll` y `--mode real-caps` trabajan contra el servidor REAL
 del usuario. Coordenadas y privilege key llegan por el ENTORNO del
-contenedor dev (`.env` → `env_file`): `BOT_EDICION_REAL_HOST`,
+contenedor dev (`.env.dev` → `env_file`): `BOT_EDICION_REAL_HOST`,
 `BOT_EDICION_REAL_PORT` y `BOT_EDICION_PRIVILEGE_KEY` (solo real-enroll).
 La key se lee DENTRO del programa, se envía una ÚNICA vez y jamás se
 loguea ni se persiste (el fork redacta `token=` del log de comandos,

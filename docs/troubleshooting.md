@@ -16,13 +16,13 @@ operaciones.
 **Symptom:** `docker compose up` fails with a bind error, or the health
 check stays unhealthy and logs show "address already in use".
 
-**Fix:** something else on your machine already listens on
-`127.0.0.1:8765`. Either stop it, or change the HOST side of the mapping in
-`compose.yaml` (leave the container side as is):
+**Fix:** something else on your machine already listens on port 8765 (or
+whatever `BOT_EDICION_PORT` is in your `.env`). Either stop it, or change
+`PORT` in the `.env` (the compose publishes `"${PORT}:${PORT}"`):
 
 ```yaml
-ports:
-  - "127.0.0.1:8766:8765"     # host 8766 → container 8765
+# .env
+PORT=8766
 ```
 
 Then use `http://127.0.0.1:8766/mcp` in your MCP client. Find the
@@ -125,7 +125,7 @@ when: `BOT_EDICION_HTTP_TOKEN` is missing/empty/shorter than 32 chars;
 a valid IP/CIDR. The error message (bilingual) names the offending env and
 suggests `openssl rand -hex 32` for the key.
 
-**Fix:** correct that variable in `deploy/.env` and `docker compose up -d` again.
+**Fix:** correct that variable in the root `.env` and `docker compose up -d` again.
 stdio (`serve --stdio`) is unaffected by all of these: it opens no port
 and does not require the key.
 
@@ -202,7 +202,7 @@ project root, restore the manual container with the locally loaded image
 ```bash
 docker rm -f bot-edicion
 docker run -d --name bot-edicion --restart unless-stopped \
-  --env-file deploy/.env -p 127.0.0.1:8765:8765 \
+  --env-file .env -p 8765:8765 \
   -v ./.data/bot-edicion:/data -u 1000:1000 bot-edicion:1.0.0 serve
 ```
 
@@ -225,13 +225,13 @@ config — since 0.4.0 the header is ALWAYS required and must be exactly
 **Síntoma:** `docker compose up` falla con error de bind, o el healthcheck
 queda unhealthy y los logs muestran "address already in use".
 
-**Solución:** otra cosa de tu máquina ya escucha en `127.0.0.1:8765`. O la
-paras, o cambias el lado del HOST del mapeo en `compose.yaml` (el lado del
-contenedor no se toca):
+**Solución:** otra cosa de tu máquina ya escucha en el puerto 8765 (o el
+que ponga `BOT_EDICION_PORT` en tu `.env`). O la paras, o cambias `PORT`
+en el `.env` (el compose publica `"${PORT}:${PORT}"`):
 
 ```yaml
-ports:
-  - "127.0.0.1:8766:8765"     # host 8766 → contenedor 8765
+# .env
+PORT=8766
 ```
 
 Y usas `http://127.0.0.1:8766/mcp` en tu cliente MCP. Encuentra al
@@ -307,10 +307,11 @@ Desde 0.4.0 el endpoint HTTP del MCP SIEMPRE exige la key Bearer:
 **Síntoma 1:** el cliente conecta pero cada petición recibe un `401` seco.
 
 **Solución:** comprueba que el cliente envía la cabecera con el MISMO
-valor de la env (se generó con `openssl rand -hex 32`; vive en `deploy/.env`, su
-valor no se imprime en ningún sitio). Una cabecera `Authorization` vieja
-de una configuración anterior hay que quitarla o actualizarla. Cambiar el
-valor en `deploy/.env` + `docker compose restart` lo rota con criterio (actualiza
+valor de la env (se generó con `openssl rand -hex 32`; vive en el `.env` de
+la raíz, su valor no se imprime en ningún sitio). Una cabecera
+`Authorization` vieja de una configuración anterior hay que quitarla o
+actualizarla. Cambiar el valor en `.env` + `docker compose restart` lo rota
+con criterio (actualiza
 después todos los clientes).
 
 **Síntoma 2 (modo sólo-HTTPS):** cada petición recibe un `403` seco cuyo
@@ -413,7 +414,7 @@ en local `bot-edicion:1.0.0`:
 ```bash
 docker rm -f bot-edicion
 docker run -d --name bot-edicion --restart unless-stopped \
-  --env-file deploy/.env -p 127.0.0.1:8765:8765 \
+  --env-file .env -p 8765:8765 \
   -v ./.data/bot-edicion:/data -u 1000:1000 bot-edicion:1.0.0 serve
 ```
 

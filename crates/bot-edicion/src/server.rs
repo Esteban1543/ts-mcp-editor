@@ -153,10 +153,9 @@ pub const DEFAULT_MCP_PORT: u16 = 8765;
 /// arranca.
 pub const PORT_ENV: &str = "BOT_EDICION_PORT";
 /// IP del bind por defecto SIN `--bind` explícito (0.4.0): todas las
-/// interfaces (el contenedor mapea el puerto; quien corra en el host y
-/// quiera loopback usa `--bind 127.0.0.1:puerto` — ver deploy/README.md).
-/// NOTA: `BOT_EDICION_BIND_IP` es SOLO del compose (interfaz del HOST donde
-/// Docker publica el puerto): este binario NUNCA la lee.
+/// interfaces (el compose publica el puerto como `"${PORT}:${PORT}"`,
+/// elegido por `BOT_EDICION_PORT` del `.env` de la raíz; quien corra en el
+/// host y quiera loopback usa `--bind 127.0.0.1:puerto`).
 pub const DEFAULT_BIND_IP: &str = "0.0.0.0";
 /// Prefijo G5 (plan §5).
 const TEST_PREFIX: &str = "[mcp-test]";

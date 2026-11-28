@@ -12,10 +12,10 @@ place with `docker compose up --build -d`; there is no registry.
 ## 0. Preconditions
 
 * Working tree backed up: `DC run --rm dev cargo xtask backup`
-  (excludes `target/ .cache/ .data/ .backups/ .env deploy/.env`
+  (excludes `target/ .cache/ .data/ .backups/ .env .env.dev`
   automatically).
-* `.env` present (dev credentials) — never committed; `deploy/.env`
-  (production credentials) never committed either.
+* `.env` present (production credentials, repo root) — never committed;
+  `.env.dev` (dev credentials) never committed either.
 * `find . -user root` → empty. If not, fix ownership before the image
   build (`sudo chown -R $(id -u):$(id -g) .`) so the build context
   doesn't carry root-owned files.
@@ -98,11 +98,11 @@ docker compose logs -f --tail 100  # follow the startup log
 ```
 
 No registry, so `docker compose pull` does not apply: the image is built
-locally every time. The compose (project `bot-edicion`) loads production
-settings from `deploy/.env` via `env_file` (0600, never committed),
-publishes the fixed port `127.0.0.1:8765` and keeps state in
-`./.data/bot-edicion` (user 1000:1000, read-only rootfs, `cap_drop: ALL`,
-`no-new-privileges`, `init`, healthcheck).
+locally every time. The compose (project `bot-edicion`) reads production
+settings from the ROOT `.env` (0600, never committed), publishes
+`"${PORT}:${PORT}"` (port chosen by `BOT_EDICION_PORT`) on all interfaces
+and keeps state in `./.data/bot-edicion` (user 1000:1000, read-only
+rootfs, `cap_drop: ALL`, `no-new-privileges`, `init`, healthcheck).
 
 Later updates and rollbacks need no packaging:
 
@@ -117,8 +117,8 @@ loaded image (see `docs/troubleshooting.md`).
 
 Production runs with `BOT_EDICION_HTTPS_ONLY=true`; loopback is a trusted
 proxy by default, so local curls must send the header themselves. Let
-`$TOKEN` be the `BOT_EDICION_HTTP_TOKEN` value from `deploy/.env` (never
-echo it into logs or tickets):
+`$TOKEN` be the `BOT_EDICION_HTTP_TOKEN` value from the root `.env`
+(never echo it into logs or tickets):
 
 1. **403** — the trusted-proxy header is missing; the key is not even
    evaluated:

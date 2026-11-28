@@ -4,9 +4,10 @@ dist/
 # Cachés
 .cache/
 # Datos en vivo del bot (master.key, perfiles, auditoría) y secretos
+# (.env de producción y .env.dev de dev)
 .data/
 .env
-deploy/.env
+.env.dev
 *.key
 identity.age
 # Backups locales

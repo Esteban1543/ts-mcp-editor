@@ -19,7 +19,7 @@ services:
     # UID/GID del usuario del host, para que los archivos generados no queden con root.
     user: "1000:1000"
     env_file:
-      - .env
+      - .env.dev
     # El comando real siempre llega por `run`; este default es inofensivo.
     command: sh -c "echo 'dev container ready'; sleep infinity"
 
@@ -67,7 +67,7 @@ services:
       dockerfile: docker/Dockerfile
     image: bot-edicion:dev
     # 0.4.0: sin `--bind` — el binario escucha en 0.0.0.0:$BOT_EDICION_PORT
-    # (de .env; default 8765), alcanzable por la red compose como
+    # (de .env.dev; default 8765), alcanzable por la red compose como
     # `bot-edicion:8765`. /data viene fijo por la ENV de la imagen
     # (BOT_EDICION_DATA_DIR). Perfil explícito: pre-selecciona el perfil
     # activo (con varios enrolados es lo cómodo; sin --profile el servidor
@@ -76,7 +76,7 @@ services:
     volumes:
       - ./.data/bot-edicion:/data
     env_file:
-      - .env
+      - .env.dev
     # UID/GID del host (D14): el volumen montado es del usuario 1000 y el
     # usuario por defecto de la imagen (65532) no podría escribir en él.
     user: "1000:1000"
