@@ -7,6 +7,7 @@ members = [
     "crates/bed-core",
     "crates/bot-edicion",
     "spikes/phase0",
+    "spikes/phase1-grant",
     "xtask",
 ]
 # El fork vendido NO es miembro del workspace: cargo añade automáticamente
@@ -18,7 +19,7 @@ exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
-version = "1.0.0"
+version = "1.1.0"
 rust-version = "1.100"
 # Código propio dual (convención Rust); ambas licencias están en deny.toml allow.
 license = "MIT OR Apache-2.0"

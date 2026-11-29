@@ -830,6 +830,25 @@ impl ServerApi for FakeServer {
         Ok(st.client(cldbid).cloned())
     }
 
+    /// Grupos REALES del cldbid: los de su fila viva + los ZOMBIS de
+    /// `orphan_memberships` (el comando real los sigue viendo tras el
+    /// `clientdbdelete` — F0 0.7 del spike `phase1-grant`, evidencia
+    /// `notifyservergroupsbyclientid` con fila para un cldbid ya borrado).
+    async fn server_groups_by_client(&self, cldbid: u32) -> Result<Vec<u32>, ApiError> {
+        let st = self.lock();
+        let mut out = st
+            .client(cldbid)
+            .map(|c| c.server_groups.clone())
+            .unwrap_or_default();
+        for (sgid, members) in &st.orphan_memberships {
+            if members.contains(&cldbid) && !out.contains(sgid) {
+                out.push(*sgid);
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
     async fn permissions(&self, target: &PermTarget) -> Result<Vec<PermEntry>, ApiError> {
         let st = self.lock();
         // Existencia del destino (formatos reales por familia).
@@ -1432,11 +1451,12 @@ impl ServerApi for FakeServer {
         if st.client(cldbid).is_none() {
             return Err(err_invalid_client());
         }
-        // REAL (e2e Fase 7, TeaSpeak 1.5.6): el borrado de la fila NO
-        // arrastra las membresías de grupos — quedan como filas zombis (el
-        // cldbid ya no resuelve, pero el grupo sigue "no vacío" para
-        // servergroupdel). El fake las conserva aparte
-        // (`orphan_memberships`) para reproducirlo.
+        // REAL (e2e Fase 7 y F0 0.7 del spike `phase1-grant`, TeaSpeak
+        // 1.5.6): el borrado de la fila NO arrastra las membresías de
+        // grupos — quedan como filas zombis (el cldbid ya no resuelve,
+        // pero el grupo sigue "no vacío" para servergroupdel y SIGUEN
+        // visibles para `servergroupsbyclientid`). El fake las conserva
+        // aparte (`orphan_memberships`) para reproducirlo.
         let memberships: Vec<u32> = st
             .client(cldbid)
             .map(|c| c.server_groups.clone())

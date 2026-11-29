@@ -1,0 +1,27 @@
+# Spike de grants y poderes de rangos (FASE 0 del plan «probar quién puede
+# dar rangos y permisos»): demostrar contra el FIXTURE LOCAL de TeaSpeak 1.5.6
+# cómo viajan las filas grant (bit 0x8000) por el cable y qué permisos nombra
+# el 2568 en las acciones de rango. NO es código de producción: es evidencia
+# para la Fase 3 (soporte «grant») y las acciones de rango de las probes.
+[package]
+name = "phase1-grant"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# Capas propias (por PATH, NO del vendor crudo): mismo arnés que los tests
+# live de bed-core (admin GuardedApi en test_mode + ProbeManager).
+bed-conn = { path = "../../crates/bed-conn" }
+bed-core = { path = "../../crates/bed-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+
+[[bin]]
+name = "phase1-grant"
+path = "src/main.rs"

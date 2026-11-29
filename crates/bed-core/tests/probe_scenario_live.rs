@@ -37,16 +37,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bed_conn::connection::ConnectParams;
+use bed_conn::error::TsError;
 use bed_conn::identity::{self, Identity};
 use bed_conn::secrets::AgeFileStore;
 
-use bed_core::api::ServerApi;
+use bed_core::api::{ApiError, ServerApi};
 use bed_core::catalog::{Catalog, CatalogView};
 use bed_core::guards::{GuardConfig, GuardedApi};
 use bed_core::live::LiveServerApi;
 use bed_core::model::{ChannelProps, GroupKind, PermEntry, PermTarget, PermValue};
 use bed_core::probe::scenario::{
-    Expect, ExpectedOutcome, ScenarioAction, ScenarioCase, run_scenario,
+    Expect, ExpectedOutcome, ScenarioAction, ScenarioCase, ScenarioScratch, ScenarioTarget,
+    run_scenario,
 };
 use bed_core::probe::{ProbeManager, ProbeParams};
 
@@ -404,6 +406,8 @@ async fn probe_scenario_live_aceptacion_del_plan_y_per_mixto() {
             name: "guest".to_owned(),
             as_server_groups: vec![],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![join_restricted(), create_channel()],
             expect: Expect::All(ExpectedOutcome::Denied),
         },
@@ -412,6 +416,8 @@ async fn probe_scenario_live_aceptacion_del_plan_y_per_mixto() {
             name: "vip".to_owned(),
             as_server_groups: vec![vip_sgid],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![join_restricted(), create_channel()],
             expect: Expect::All(ExpectedOutcome::Allowed),
         },
@@ -423,6 +429,8 @@ async fn probe_scenario_live_aceptacion_del_plan_y_per_mixto() {
             name: "mixed".to_owned(),
             as_server_groups: vec![guest_sgid],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![
                 join_restricted(),
                 create_channel(),
@@ -518,4 +526,398 @@ async fn probe_scenario_live_aceptacion_del_plan_y_per_mixto() {
         mcp_channels.is_empty() && mcp_groups.is_empty(),
         "cero [mcp-test] tras la limpieza: canales {mcp_channels:?} grupos {mcp_groups:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Fase 1 ("quién puede dar rangos"): caso con TARGET + SCRATCH GROUP.
+// ---------------------------------------------------------------------------
+
+/// El pipeline entero EN VIVO con `target` + `scratch_group` y acciones
+/// EXISTENTES (el actor hace `MoveTo`): el runner levanta al target ANTES
+/// que al actor (sufijo TESTER distinto), le asigna su grupo, crea el
+/// scratch como COPIA del origen (hallazgo E3 del spike: la copia hereda
+/// permisos) y borra TODO al final. Cualquier fallo de spawn/asignación o
+/// de creación del scratch delataría una fila `(setup)` fallida. Verificación
+/// de CERO restos (patrón del spike): `probes_state.json` sin entradas,
+/// `servergrouplist` sin grupos `[mcp-test]` nuevos y `clientdbfind TESTER`
+/// sin filas (el `clientdbdelete` del cleanup no deja zombis: F0 0.7 — la
+/// red de seguridad quitó las membresías ANTES).
+#[tokio::test]
+async fn probe_scenario_live_target_y_scratch_sin_restos() {
+    if requisitos().is_none() {
+        return;
+    }
+    // Admin + límite de clones del Guest (actor + target simultáneos: 3
+    // conexiones en total, dentro del margen del fixture).
+    let api = connect_admin().await;
+    preparar_limite_clones_guest(&api).await;
+    let admin = guarded_admin(&api).await;
+    let (manager, state_path) = manager_for(admin.clone(), "target-scratch");
+    sweep_test_leftovers(&api).await;
+
+    // Grupo ORIGEN de la copia scratch (normal, con un permiso distinguible
+    // que la copia hereda — no se verifica fila a fila aquí: la copia es el
+    // camino de `group_create` de 5.3, ya cubierto).
+    let src_sgid = api
+        .create_group(GroupKind::Server, &format!("{TEST}-t-src"), Some(1))
+        .await
+        .expect("grupo origen del scratch");
+
+    let view = {
+        let live_perms = api.permission_list().await.expect("permissionlist");
+        CatalogView::merge(Catalog::embedded(), &live_perms)
+    };
+
+    // El actor se mueve al canal por defecto del fixture (abierto): nombre
+    // leído EN VIVO — el runner resuelve la ruta contra `channels()`.
+    let default_path = {
+        let channels = api.channels().await.expect("channels del fixture");
+        channels
+            .iter()
+            .find(|c| c.props.flag_default == Some(true))
+            .map(|c| c.name.clone())
+            .expect("el fixture trae canal por defecto")
+    };
+
+    let case = ScenarioCase {
+        name: "targeted".to_owned(),
+        as_server_groups: vec![],
+        as_channel_group: None,
+        target: Some(ScenarioTarget {
+            as_server_groups: vec![src_sgid],
+            as_channel_group: None,
+        }),
+        scratch_group: Some(ScenarioScratch {
+            copy_from: Some(src_sgid.to_string()),
+        }),
+        actions: vec![ScenarioAction::MoveTo { path: default_path }],
+        expect: Expect::All(ExpectedOutcome::Allowed),
+    };
+
+    let results = run_scenario(&manager, &admin, &[case], &view).await;
+
+    // Limpieza del RESTO del arnés antes de los asserts (fixture intacto).
+    cleanup_group(&api, src_sgid).await;
+    let (mcp_channels, mcp_groups) = scan_mcp_test(&api).await;
+    let tester_rows = api.client_db_find("TESTER", false).await;
+    let state_leftovers = bed_core::probe::state::load_state(&state_path);
+    api.connection()
+        .disconnect()
+        .await
+        .expect("cierre del admin");
+    let _ = std::fs::remove_file(&state_path);
+
+    // ---- asserts + evidencia ----
+    assert_eq!(results.len(), 1, "una tabla por caso: {results:?}");
+    let result = &results[0];
+    eprintln!(
+        "[scn] TABLA EN — caso '{}':\n{}",
+        result.case,
+        result.render_table()
+    );
+    assert!(
+        result.pass,
+        "el caso con target+scratch pasa ENTERO: {}",
+        result.render_table()
+    );
+    for row in &result.rows {
+        assert_ne!(
+            row.action, "(setup)",
+            "NINGUNA fila de setup: spawn del target, sus grupos y la creación \
+             del scratch salieron bien: {}",
+            row.actual
+        );
+    }
+
+    // CERO restos: probes fuera del registro vivo, archivo sin entradas
+    // (probes NI scratch), server sin grupos [mcp-test] y SIN filas TESTER
+    // en la base (1281/vacío = ninguna; el zombi de F0 0.7 no existe porque
+    // la red de seguridad quitó las membresías antes del clientdbdelete).
+    assert!(
+        manager.live_probes().is_empty(),
+        "actor y target quedaron limpios: {:?}",
+        manager.live_probes()
+    );
+    let leftovers = state_leftovers.expect("lectura del probes_state.json");
+    assert!(
+        leftovers.is_empty(),
+        "probes_state.json sin entradas (probes ni scratch): {leftovers:?}"
+    );
+    eprintln!("[scn] EVIDENCIA escaneo final: canales {mcp_channels:?} · grupos {mcp_groups:?}");
+    assert!(
+        mcp_channels.is_empty() && mcp_groups.is_empty(),
+        "cero [mcp-test] tras la limpieza: canales {mcp_channels:?} grupos {mcp_groups:?}"
+    );
+    match tester_rows {
+        Ok(rows) => assert!(rows.is_empty(), "filas TESTER vivas en la DB: {rows:?}"),
+        Err(ApiError::Server(TsError::Empty { .. })) => {
+            eprintln!("[scn] clientdbfind TESTER → 1281 (CERO filas): sin zombis");
+        }
+        Err(e) => panic!("clientdbfind TESTER inesperado: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fase 2 ("probar quién puede dar rangos y permisos"): el caso MODERADOR
+// real, con target + scratch + acciones de rangos/permisos.
+// ---------------------------------------------------------------------------
+
+/// El caso MODERADOR EN VIVO (Fase 2): una probe actora con el grupo
+/// `[mcp-test] scn-moderador` intenta, contra un TARGET desechable
+/// (`target: {}` pelado) y con un scratch del runner:
+///
+/// 1. `AddToServerGroup` al grupo needed=50 → **ALLOWED** (F0 0.8: el par
+///    177/179 rige member-add con semántica `>=`);
+/// 2. `AddToServerGroup` al grupo needed alto → **DENIED** nombrando 177
+///    (`i_server_group_member_add_power`) o 202 (compuerta de cliente);
+/// 3. `SetClientPermission i_client_talk_power=40` → **DENIED** nombrando 197
+///    (`i_permission_modify_power`: el Moderador NO lo lleva; F0 0.5/E4:
+///    `clientaddperm` sin ese poder responde 2568/197 — el ALLOWED de E4
+///    exigía los grants sembrados de la copia de Server Admin);
+/// 4. `SetGroupPermission b_channel_create_temporary=1` sobre el SCRATCH →
+///    **DENIED** nombrando 175 (`i_server_group_modify_power`: tocar un
+///    grupo de servidor exige esa compuerta, que el Moderador tampoco lleva).
+///
+/// NOTA de alcance (F0 0.8, «techo de escritura»): la admin del fixture
+/// (`i_permission_modify_power=75`) NO puede otorgar valores > 75 — el
+/// needed=100 pedido en el diseño es INALCANZABLE (se INTENTA una vez y el
+/// rechazo 2568/197 queda como evidencia; mismo precedente del spike: la
+/// matriz 0.8 usó needed 50/75 por esto). Por eso el Moderador lleva
+/// `i_server_group_member_add_power=50` (el par `>=` produce el ALLOWED
+/// contra needed=50 y el DENIED contra needed=75), y los grupos objetivo
+/// llevan `i_server_group_needed_member_add_power` 50 y 75.
+#[tokio::test]
+async fn probe_scenario_live_moderador_dar_y_quitar_rangos() {
+    if requisitos().is_none() {
+        return;
+    }
+    // Admin + límite de clones del Guest (actor + target simultáneos).
+    let api = connect_admin().await;
+    preparar_limite_clones_guest(&api).await;
+    let admin = guarded_admin(&api).await;
+    let (manager, state_path) = manager_for(admin.clone(), "moderador");
+    sweep_test_leftovers(&api).await;
+
+    // Grupo MODERADOR del actor: member_add 50 (ver la nota de alcance) y
+    // compuerta de cliente 75 (201/202). Deliberadamente SIN
+    // `i_permission_modify_power` (197) ni `i_server_group_modify_power`
+    // (175): las filas 3-4 DEBEN denegar nombrando exactamente esos poderes
+    // (denegación determinista, no `Any`).
+    let mod_sgid = api
+        .create_group(GroupKind::Server, &format!("{TEST}-moderador"), Some(1))
+        .await
+        .expect("grupo moderador");
+    api.set_permissions(
+        &PermTarget::ServerGroup { sgid: mod_sgid },
+        &[
+            entry("i_server_group_member_add_power", 50),
+            entry("i_client_permission_modify_power", 75),
+        ],
+    )
+    .await
+    .expect("poderes del grupo moderador");
+
+    // Grupo objetivo needed=50: el Moderador (50) PUEDE añadir (>=).
+    let t50_sgid = api
+        .create_group(GroupKind::Server, &format!("{TEST}-mt50"), Some(1))
+        .await
+        .expect("grupo objetivo needed=50");
+    api.set_permissions(
+        &PermTarget::ServerGroup { sgid: t50_sgid },
+        &[entry("i_server_group_needed_member_add_power", 50)],
+    )
+    .await
+    .expect("needed=50 del primer objetivo");
+
+    // Grupo objetivo needed ALTO (aquí 75): el Moderador (50) NO puede.
+    // El needed=100 del diseño se INTENTA primero: su rechazo (2568/197,
+    // techo F0) queda como evidencia del techo de otorgamiento de la admin.
+    let t100_sgid = api
+        .create_group(GroupKind::Server, &format!("{TEST}-mt100"), Some(1))
+        .await
+        .expect("grupo objetivo needed alto");
+    match api
+        .set_permissions(
+            &PermTarget::ServerGroup { sgid: t100_sgid },
+            &[entry("i_server_group_needed_member_add_power", 100)],
+        )
+        .await
+    {
+        Err(cause) => {
+            eprintln!(
+                "[scn] techo F0 confirmado EN VIVO: needed=100 rechazado por la admin \
+                 (2568/197 esperado): {cause}"
+            );
+        }
+        Ok(()) => {
+            eprintln!(
+                "[scn] needed=100 ACEPTADO por el server (el techo de F0 ya no aplica \
+                 en este estado del fixture)"
+            );
+        }
+    }
+    api.set_permissions(
+        &PermTarget::ServerGroup { sgid: t100_sgid },
+        &[entry("i_server_group_needed_member_add_power", 75)],
+    )
+    .await
+    .expect("needed=75 del segundo objetivo (reachable)");
+
+    let view = {
+        let live_perms = api.permission_list().await.expect("permissionlist");
+        CatalogView::merge(Catalog::embedded(), &live_perms)
+    };
+
+    let case = ScenarioCase {
+        name: "moderador".to_owned(),
+        as_server_groups: vec![mod_sgid],
+        as_channel_group: None,
+        target: Some(ScenarioTarget {
+            as_server_groups: vec![],
+            as_channel_group: None,
+        }),
+        scratch_group: Some(ScenarioScratch { copy_from: None }),
+        actions: vec![
+            ScenarioAction::AddToServerGroup {
+                group: t50_sgid.to_string(),
+            },
+            ScenarioAction::AddToServerGroup {
+                group: t100_sgid.to_string(),
+            },
+            ScenarioAction::SetClientPermission {
+                name: "i_client_talk_power".to_owned(),
+                value: 40,
+            },
+            ScenarioAction::SetGroupPermission {
+                name: "b_channel_create_temporary".to_owned(),
+                value: 1,
+            },
+        ],
+        expect: Expect::Per(vec![
+            ExpectedOutcome::Allowed,
+            ExpectedOutcome::Denied,
+            ExpectedOutcome::Denied,
+            ExpectedOutcome::Denied,
+        ]),
+    };
+
+    let results = run_scenario(&manager, &admin, &[case], &view).await;
+
+    // Limpieza del RESTO del arnés antes de los asserts (fixture intacto).
+    // El runner ya borró el scratch y limpió actor+target (con la red de
+    // seguridad de membresías ANTES del clientdbdelete — F0 0.7).
+    cleanup_group(&api, mod_sgid).await;
+    cleanup_group(&api, t50_sgid).await;
+    cleanup_group(&api, t100_sgid).await;
+    let (mcp_channels, mcp_groups) = scan_mcp_test(&api).await;
+    let tester_rows = api.client_db_find("TESTER", false).await;
+    let state_leftovers = bed_core::probe::state::load_state(&state_path);
+    api.connection()
+        .disconnect()
+        .await
+        .expect("cierre del admin");
+    let _ = std::fs::remove_file(&state_path);
+
+    // ---- asserts + evidencia ----
+    assert_eq!(results.len(), 1, "una tabla por caso: {results:?}");
+    let result = &results[0];
+    eprintln!(
+        "[scn] TABLA EN — caso '{}':\n{}",
+        result.case,
+        result.render_table()
+    );
+    eprintln!(
+        "[scn] TABLA ES — caso '{}':\n{}",
+        result.case,
+        result.render_table_es()
+    );
+    assert!(
+        result.pass,
+        "el caso moderador pasa ENTERO (expectativas = realidad): {}",
+        result.render_table()
+    );
+    assert_eq!(
+        result.rows.len(),
+        4,
+        "las cuatro acciones del caso: {:?}",
+        result.rows
+    );
+    for row in &result.rows {
+        assert_ne!(row.action, "(setup)", "sin filas de setup: {}", row.actual);
+    }
+
+    // (1) AddToServerGroup needed=50 → ALLOWED con detalle con ids.
+    assert_eq!(result.rows[0].expected, "ALLOWED");
+    assert!(
+        result.rows[0].actual.contains("ALLOWED")
+            && result.rows[0].actual.contains("added sgid=")
+            && result.rows[0].actual.contains(&format!("cldbid=")),
+        "fila 1 con ids: {}",
+        result.rows[0].actual
+    );
+
+    // (2) AddToServerGroup needed=75 → DENIED nombrando 177 o 202 (F0 0.5
+    //     /0.8: ambas compuertas son válidas según el server).
+    assert_eq!(result.rows[1].expected, "DENIED");
+    let denied_perm = result.rows[1]
+        .perm
+        .as_deref()
+        .expect("el 2568 trae failed_permid resuelto");
+    assert!(
+        denied_perm == "i_server_group_member_add_power"
+            || denied_perm == "i_client_needed_permission_modify_power",
+        "la denegación nombra el poder 177 o la compuerta 202 (F0): {denied_perm}"
+    );
+    eprintln!("[scn] DENIED perm de la fila 2: {denied_perm}");
+
+    // (3) SetClientPermission → DENIED nombrando 197: el Moderador no lleva
+    //     i_permission_modify_power (F0 0.5: clientaddperm sin ese poder).
+    assert_eq!(result.rows[2].expected, "DENIED");
+    let client_perm = result.rows[2]
+        .perm
+        .as_deref()
+        .expect("el 2568 trae failed_permid resuelto");
+    assert!(
+        client_perm == "i_permission_modify_power",
+        "la denegación nombra el poder 197 (F0 0.5): {client_perm}"
+    );
+    eprintln!("[scn] DENIED perm de la fila 3: {client_perm}");
+
+    // (4) SetGroupPermission → DENIED nombrando 175: tocar un grupo exige
+    //     i_server_group_modify_power, que el Moderador tampoco lleva.
+    assert_eq!(result.rows[3].expected, "DENIED");
+    let group_perm = result.rows[3]
+        .perm
+        .as_deref()
+        .expect("el 2568 trae failed_permid resuelto");
+    assert!(
+        group_perm == "i_server_group_modify_power",
+        "la denegación nombra la compuerta 175 (F0): {group_perm}"
+    );
+    eprintln!("[scn] DENIED perm de la fila 4: {group_perm}");
+
+    // CERO restos (patrón F1): probes fuera del registro, archivo sin
+    // entradas, server sin grupos/canales [mcp-test] y sin filas TESTER.
+    assert!(
+        manager.live_probes().is_empty(),
+        "actor y target quedaron limpios: {:?}",
+        manager.live_probes()
+    );
+    let leftovers = state_leftovers.expect("lectura del probes_state.json");
+    assert!(
+        leftovers.is_empty(),
+        "probes_state.json sin entradas (probes ni scratch): {leftovers:?}"
+    );
+    eprintln!("[scn] EVIDENCIA escaneo final: canales {mcp_channels:?} · grupos {mcp_groups:?}");
+    assert!(
+        mcp_channels.is_empty() && mcp_groups.is_empty(),
+        "cero [mcp-test] tras la limpieza: canales {mcp_channels:?} grupos {mcp_groups:?}"
+    );
+    match tester_rows {
+        Ok(rows) => assert!(rows.is_empty(), "filas TESTER vivas en la DB: {rows:?}"),
+        Err(ApiError::Server(TsError::Empty { .. })) => {
+            eprintln!("[scn] clientdbfind TESTER → 1281 (CERO filas): sin zombis");
+        }
+        Err(e) => panic!("clientdbfind TESTER inesperado: {e}"),
+    }
 }

@@ -23,7 +23,7 @@ place with `docker compose up --build -d`; there is no registry.
 ## 1. Bump the version
 
 Single source of truth: `version` in `[workspace.package]` of the root
-`Cargo.toml` (today `1.0.0`). All crates inherit it; `docker/Dockerfile`
+`Cargo.toml` (today `1.1.0`). All crates inherit it; `docker/Dockerfile`
 receives it as `BOT_EDICION_VERSION` and the image stamps it into the
 binary — after deploy it must show up in `serverInfo` (§5).
 
@@ -150,6 +150,82 @@ proxy by default, so local curls must send the header themselves. Let
   deployed, the backup archive is the data record.
 
 ## Changelog
+
+### 1.1.0 — 2026-11-29 — probar quién puede dar rangos y permisos
+* **Summary / resumen:** the probe framework can now answer the owner's
+  question "WHICH rank can grant ranks and permissions to whom?" — with a
+  target client and a disposable scratch group per case, five new grant
+  actions, a reinforced cleanup and the REAL TeaSpeak permission model
+  documented from spike evidence. / El framework de probes ya puede
+  responder la pregunta del dueño «¿QUÉ rango puede dar rangos y permisos
+  y a quién?» — con cliente objetivo y grupo scratch desechable por caso,
+  cinco acciones nuevas de concesión, limpieza reforzada y el modelo de
+  permisos REAL de TeaSpeak documentado con evidencia de spike.
+* **`probe_run` target client + scratch group / cliente objetivo y grupo
+  scratch en `probe_run`.** Each case accepts `target` (a SECOND throwaway
+  probe with its own server groups, so the tested rank acts on a real
+  user instead of itself; requires profile `probe_concurrency ≥ 2` —
+  actor and target run at the same time) and `scratch_group` (a
+  disposable server group created for the run — optionally `copy_from` an
+  existing group — so permission actions hit a real rank without touching
+  real groups). Setup failures (G2 protected groups, G4 probe groups,
+  concurrency) surface as `(setup)` rows instead of aborting the case. /
+  Cada caso acepta `target` (una SEGUNDA probe desechable con sus grupos
+  de servidor, para que el rango probado actúe sobre un usuario real y no
+  sobre sí mismo; exige `probe_concurrency ≥ 2` del perfil — actor y
+  target corren a la vez) y `scratch_group` (un grupo de servidor
+  desechable creado para la corrida — opcionalmente `copy_from` de uno
+  existente — para que las acciones de permisos apunten a un rango real
+  sin tocar grupos reales). Los fallos de preparación (G2 grupos
+  protegidos, G4 grupos de probe, concurrencia) aparecen como filas
+  `(setup)` en vez de abortar el caso.
+* **5 new probe actions / 5 acciones nuevas de probe.**
+  `AddToServerGroup`, `RemoveFromServerGroup`, `SetChannelGroup`,
+  `SetClientPermission` and `SetGroupPermission` test whether a rank can
+  GRANT or REVOKE ranks and GRANT permissions — to a user (`target`) or
+  to a rank (`scratch_group`) — the "who can grant" question; a DENIED
+  verdict names the exact permission that was missing. / Prueban si un
+  rango puede DAR o QUITAR rangos y DAR permisos — a un usuario
+  (`target`) o a un rango (`scratch_group`) — la pregunta «quién puede
+  dar»; un veredicto DENIED nombra el permiso exacto que faltó.
+* **Reinforced probe cleanup / limpieza reforzada de probes.** Before
+  deleting a probe's database entry the runner removes ALL of its real
+  group memberships first (F0 evidence: `clientdbdelete` leaves zombie
+  memberships behind that block later deletions with error 4867); target
+  probes and scratch groups are registered with the orphan registry and
+  swept by the orphan sweep as well. / Antes de borrar la entrada en base
+  de datos de una probe, el runner quita TODAS sus membresías reales
+  (evidencia F0: `clientdbdelete` deja membresías zombis que bloquean
+  borrados posteriores con error 4867); las probes target y los grupos
+  scratch quedan registrados en el registro de huérfanas y el barrido de
+  huérfanas también los recoge.
+* **The REAL permission model, documented / el modelo de permisos REAL,
+  documentado.** Evidence from the [`spikes/phase1-grant/`](../spikes/phase1-grant/README.md)
+  spike against TeaSpeak 1.5.6: grant halves are NOT writable through the
+  client protocol (NO tool gained a `grant` field), powers compare with
+  `>=` (the gates are 175 `i_server_group_modify_power`, 201
+  `i_client_permission_modify_power` ≥ 202
+  `i_client_needed_permission_modify_power` and 185
+  `i_channel_group_member_add_power`), 197
+  `i_permission_modify_power` is the write ceiling and grant views are
+  read-only. The catalog glossary, the README ("Probar quién puede dar
+  rangos y permisos") and troubleshooting §11 were corrected accordingly. /
+  Evidencia del spike [`spikes/phase1-grant/`](../spikes/phase1-grant/README.md)
+  contra TeaSpeak 1.5.6: las mitades grant NO son escribibles por el
+  protocolo de cliente (ninguna tool gana un campo `grant`), los poderes
+  comparan con `>=` (las compuertas son 175 `i_server_group_modify_power`,
+  201 `i_client_permission_modify_power` ≥ 202
+  `i_client_needed_permission_modify_power` y 185
+  `i_channel_group_member_add_power`), 197 `i_permission_modify_power` es
+  el techo de escritura y la vista de grants es sólo-lectura. El glosario
+  del catálogo, el README («Probar quién puede dar rangos y permisos») y
+  la §11 de troubleshooting se corrigieron en consecuencia.
+* **Backward compatible / retrocompatible.** Old saved schemas load
+  unchanged, the MCP surface stays at **40 tools** (no tool added or
+  removed; only `probe_run`'s schema grew) and the full test suite stays
+  green. / Los esquemas guardados viejos cargan sin cambios, la superficie
+  MCP sigue en **40 tools** (no se añade ni quita ninguna; sólo crece el
+  schema de `probe_run`) y la suite completa de tests sigue en verde.
 
 ### 1.0.0 — primer release público
 * **First public release of the repository (GitHub) / primer release

@@ -292,6 +292,9 @@ async fn build_ctx(api: &LiveServerApi, paths: &[String], own_channel: Option<u3
         own_channel,
         own_clid: None,
         probe_perm_values: HashMap::new(),
+        // Campos de la Fase 2 (target/grupos de server/canal/scratch):
+        // default (None/vacíos) — este arnés no los usa.
+        ..ActionCtx::default()
     }
 }
 

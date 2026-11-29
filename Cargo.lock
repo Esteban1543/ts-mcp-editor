@@ -250,7 +250,7 @@ checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
 
 [[package]]
 name = "bed-conn"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "bed-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "bed-conn",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "bot-edicion"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "assert_cmd",
  "bed-conn",
@@ -2116,7 +2116,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phase0-spike"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "futures",
  "tokio",
@@ -2124,6 +2124,17 @@ dependencies = [
  "tracing-subscriber",
  "tsclientlib",
  "tsproto-packets",
+]
+
+[[package]]
+name = "phase1-grant"
+version = "1.1.0"
+dependencies = [
+ "bed-conn",
+ "bed-core",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4032,7 +4043,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "yoke"

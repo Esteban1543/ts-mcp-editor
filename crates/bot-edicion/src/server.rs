@@ -204,7 +204,9 @@ Guía bilingüe EN/ES — follow BOTH:
 5. Do NOT add prefixes or markers to the names you create; use the names the user asks for. \
    NO añadas prefijos ni marcas a los nombres que crees; usa los nombres que pida el usuario.
 6. Probes (probe_run) are OPTIONAL: use them to verify complex permission setups, or when the user asks. \
-   Las probes (probe_run) son OPCIONALES: úsalas para verificar configuraciones complejas de permisos o cuando el usuario lo pida.
+   A case may carry a `target` (a second throwaway client the rank/permission actions act upon) and a `scratch_group` (a temporary group the runner creates and always deletes). \
+   Las probes (probe_run) son OPCIONALES: úsalas para verificar configuraciones complejas de permisos o cuando el usuario lo pida. \
+   Un caso puede llevar un `target` (un segundo cliente desechable sobre el que actúan las acciones de rangos/permisos) y un `scratch_group` (un grupo temporal que el runner crea y borra siempre).
 7. Reply in the user's language (English or Spanish). \
    Responde en el idioma del usuario (inglés o español).
 

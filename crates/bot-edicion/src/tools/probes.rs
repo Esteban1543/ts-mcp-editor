@@ -36,7 +36,7 @@ use bed_core::audit::{AuditEvent, AuditOutcome, now_unix};
 use bed_core::guards::GuardConfig;
 use bed_core::probe::scenario::{
     self as modulo, Expect, ExpectedOutcome, ScenarioAction, ScenarioCase, ScenarioResult,
-    ScenarioResultRow, actions_respect_test_prefix,
+    ScenarioResultRow, ScenarioScratch, ScenarioTarget, actions_respect_test_prefix,
 };
 use bed_core::probe::{ProbeError, SweepReport, check_g4};
 use rmcp::handler::server::wrapper::Parameters;
@@ -88,6 +88,30 @@ pub struct ScenarioCaseArg {
     /// `[cgid, "ruta/de/canal"]` que se asigna al probe antes de correr.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_channel_group: Option<(u32, String)>,
+    /// EN: optional TARGET — a second throwaway probe (the "other bot") the
+    /// grant/permission actions of a later phase will act upon; today it is
+    /// just spawned (with its own TESTER suffix), given its server groups
+    /// (G4 rejects protected ones) and cleaned up. Requires profile
+    /// `probe_concurrency >= 2` (actor and target run at the same time).
+    /// ES: TARGET opcional — una segunda probe desechable (el "otro bot")
+    /// sobre la que las acciones de rangos/permisos de una fase posterior
+    /// actuarán; hoy sólo se levanta (con su sufijo TESTER propio), recibe
+    /// sus grupos de servidor (G4 rechaza los protegidos) y se limpia.
+    /// Exige `probe_concurrency >= 2` del perfil (actor y target corren a
+    /// la vez).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ScenarioTargetArg>,
+    /// EN: optional SCRATCH server group the runner creates with the admin
+    /// at case start and ALWAYS deletes at the end (`force`), so group
+    /// permission edits can be tested without touching real groups.
+    /// `copy_from` (group id or exact name) creates it as a copy (copying a
+    /// protected Server Admin group is rejected, G2). ES: grupo de servidor
+    /// SCRATCH opcional que el runner crea con la admin al empezar el caso
+    /// y BORRA SIEMPRE al final (force), para probar ediciones de permisos
+    /// de grupo sin tocar grupos reales. `copy_from` (id o nombre exacto)
+    /// lo crea como copia (copiar un Server Admin protegido se rechaza, G2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch_group: Option<ScenarioScratchArg>,
     /// EN: actions the probe attempts IN ORDER with its own connection.
     /// ES: acciones que la probe intenta EN ORDEN con su conexión propia.
     pub actions: Vec<ScenarioActionArg>,
@@ -161,6 +185,98 @@ pub enum ScenarioActionArg {
         /// EN: channel path. ES: ruta del canal.
         path: String,
     },
+    /// EN: add the TARGET probe to a server group (`servergroupaddclient`;
+    /// the acting probe attempts it). `group` accepts an exact name or a
+    /// numeric id; a PROTECTED group is rejected before any probe connects
+    /// (G4). Without `target` the row is an error and nothing is sent.
+    /// ES: añade la probe TARGET a un grupo de servidor
+    /// (`servergroupaddclient`; lo intenta la probe actora). `group`
+    /// acepta nombre exacto o id numérico; un grupo PROTEGIDO se rechaza
+    /// antes de conectar cualquier probe (G4). Sin `target` la fila es un
+    /// error y no se envía nada.
+    AddToServerGroup {
+        /// EN: server group (exact name or numeric id). ES: grupo de
+        /// servidor (nombre exacto o id numérico).
+        group: String,
+    },
+    /// EN: remove the TARGET probe from a server group
+    /// (`servergroupdelclient`). Same resolution and G4 as AddToServerGroup.
+    /// ES: quita a la probe TARGET de un grupo de servidor
+    /// (`servergroupdelclient`). Misma resolución y G4 que AddToServerGroup.
+    RemoveFromServerGroup {
+        /// EN: server group (exact name or numeric id). ES: grupo de
+        /// servidor (nombre exacto o id numérico).
+        group: String,
+    },
+    /// EN: set a CHANNEL group for the TARGET probe in a channel
+    /// (`setclientchannelgroup`). ES: pone un grupo de CANAL a la probe
+    /// TARGET en un canal (`setclientchannelgroup`).
+    SetChannelGroup {
+        /// EN: channel group (exact name or numeric id). ES: grupo de canal
+        /// (nombre exacto o id numérico).
+        group: String,
+        /// EN: channel path (must exist). ES: ruta del canal (debe existir).
+        path: String,
+    },
+    /// EN: write ONE permission on the TARGET probe's client DB row
+    /// (`clientaddperm`). The name is normalized (U+0332) and NOT validated
+    /// against the catalog (an unknown name answers 2562 — that row IS the
+    /// experiment); the grant half (bit 0x8000) is never sent. ES: escribe
+    /// UN permiso en la fila de DB de la probe TARGET (`clientaddperm`). El
+    /// nombre se normaliza (U+0332) y NO se valida contra el catálogo (un
+    /// nombre desconocido responde 2562 — esa fila ES el experimento); la
+    /// mitad grant (bit 0x8000) jamás se envía.
+    SetClientPermission {
+        /// EN: permission name (permsid). ES: nombre del permiso (permsid).
+        name: String,
+        /// EN: value to write. ES: valor a escribir.
+        value: i64,
+    },
+    /// EN: write ONE permission on the case's SCRATCH group
+    /// (`servergroupaddperm sgid=<scratch>`); without `scratch_group` the
+    /// row is an error and nothing is sent. ES: escribe UN permiso en el
+    /// grupo SCRATCH del caso (`servergroupaddperm sgid=<scratch>`); sin
+    /// `scratch_group` la fila es un error y no se envía nada.
+    SetGroupPermission {
+        /// EN: permission name (permsid). ES: nombre del permiso (permsid).
+        name: String,
+        /// EN: value to write. ES: valor a escribir.
+        value: i64,
+    },
+}
+
+/// Espejo con `JsonSchema` de [`bed_core::probe::scenario::ScenarioTarget`]
+/// (Fase 1): la segunda probe desechable del caso — misma representación
+/// JSON (lo prueba el roundtrip de los tests inline).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScenarioTargetArg {
+    /// EN: server group IDs (sgids) the TARGET probe receives BEFORE
+    /// running — pass the numeric ids from group_list as-is; protected
+    /// groups are rejected (G4). Defaults to empty (a bare `target: {}` is
+    /// a target that only exists to receive the rank/permission actions).
+    /// ES: ids de grupos de servidor (sgids) que el TARGET recibe ANTES de
+    /// correr — pásalos tal cual desde group_list; los protegidos se
+    /// rechazan (G4). Default vacío (un `target: {}` pelado sólo existe
+    /// para recibir las acciones de rangos/permisos).
+    #[serde(default)]
+    pub as_server_groups: Vec<u32>,
+    /// EN: optional channel group `[cgid, "path/to/channel"]` assigned to
+    /// the target before running. ES: grupo de canal opcional
+    /// `[cgid, "ruta/de/canal"]` que se asigna al target antes de correr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_channel_group: Option<(u32, String)>,
+}
+
+/// Espejo con `JsonSchema` de [`bed_core::probe::scenario::ScenarioScratch`]
+/// (Fase 1): el grupo de servidor temporal del caso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScenarioScratchArg {
+    /// EN: source group to COPY permissions from (group id or exact name;
+    /// protected Server Admin groups are rejected, G2). ES: grupo origen a
+    /// COPIAR (id o nombre exacto; los Server Admin protegidos se
+    /// rechazan, G2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<String>,
 }
 
 /// Espejo con `JsonSchema` de [`Expect`] (4.3): untagged igual.
@@ -243,6 +359,36 @@ impl From<ScenarioActionArg> for ScenarioAction {
             ScenarioActionArg::SendChannelMessage { text } => Self::SendChannelMessage { text },
             ScenarioActionArg::RequestTalkPower => Self::RequestTalkPower,
             ScenarioActionArg::ListFiles { path } => Self::ListFiles { path },
+            ScenarioActionArg::AddToServerGroup { group } => Self::AddToServerGroup { group },
+            ScenarioActionArg::RemoveFromServerGroup { group } => {
+                Self::RemoveFromServerGroup { group }
+            }
+            ScenarioActionArg::SetChannelGroup { group, path } => {
+                Self::SetChannelGroup { group, path }
+            }
+            ScenarioActionArg::SetClientPermission { name, value } => {
+                Self::SetClientPermission { name, value }
+            }
+            ScenarioActionArg::SetGroupPermission { name, value } => {
+                Self::SetGroupPermission { name, value }
+            }
+        }
+    }
+}
+
+impl From<ScenarioTargetArg> for ScenarioTarget {
+    fn from(arg: ScenarioTargetArg) -> Self {
+        Self {
+            as_server_groups: arg.as_server_groups,
+            as_channel_group: arg.as_channel_group,
+        }
+    }
+}
+
+impl From<ScenarioScratchArg> for ScenarioScratch {
+    fn from(arg: ScenarioScratchArg) -> Self {
+        Self {
+            copy_from: arg.copy_from,
         }
     }
 }
@@ -253,6 +399,8 @@ impl From<ScenarioCaseArg> for ScenarioCase {
             name: arg.name,
             as_server_groups: arg.as_server_groups,
             as_channel_group: arg.as_channel_group,
+            target: arg.target.map(ScenarioTarget::from),
+            scratch_group: arg.scratch_group.map(ScenarioScratch::from),
             actions: arg.actions.into_iter().map(ScenarioAction::from).collect(),
             expect: Expect::from(arg.expect),
         }
@@ -378,10 +526,10 @@ impl CaseRejection {
         match self {
             Self::G4 { case, sgid } => ToolError::new(format!(
                 "EN: probe_run case '{case}': probe cannot receive protected server group \
-                 sgid {sgid} (G4: probes never receive protected groups; use normal test \
-                 groups) / Spanish: el caso '{case}' pide el grupo de servidor protegido \
-                 sgid {sgid} (G4: los probes JAMÁS reciben grupos protegidos; usa grupos \
-                 de prueba normales)"
+                 sgid {sgid} (G4: probes —actor or target— never receive protected groups; \
+                 use normal test groups) / Spanish: el caso '{case}' pide el grupo de \
+                 servidor protegido sgid {sgid} (G4: los probes —actor o target— JAMÁS \
+                 reciben grupos protegidos; usa grupos de prueba normales)"
             )),
             Self::G5 { case, cause } => ToolError::new(format!(
                 "EN: probe_run case '{case}': {cause} / Spanish: el caso '{case}' viola \
@@ -394,7 +542,13 @@ impl CaseRejection {
 
 /// Valida TODOS los casos ANTES de correr (G4 + G5): el primer rechazo
 /// corta. G5 sólo exige prefijo cuando `config.test_mode` está activo (la
-/// misma helper de 4.3); G4 rechaza sgids protegidos SIEMPRE.
+/// misma helper de 4.3); G4 rechaza sgids protegidos SIEMPRE — de la probe
+/// actor, de la probe target Y de los `group` que las acciones de rangos
+/// conceden (Fase 2). División offline/online del G4 de acciones: AQUÍ se
+/// valida sólo lo resoluble SIN API (el `group` que viene como id
+/// numérico); los `group` por NOMBRE los resuelve el runner contra el
+/// listado de la admin antes de spawnear (fila `(setup)` "validate action
+/// groups (G4)") — no hay catálogo de grupos offline.
 pub(crate) fn validate_cases(
     config: &GuardConfig,
     cases: &[ScenarioCase],
@@ -406,6 +560,28 @@ pub(crate) fn validate_cases(
                 case: case.name.clone(),
                 sgid,
             });
+        }
+        // G4 del TARGET (Fase 1): mismos grupos protegidos prohibidos.
+        if let Some(target) = &case.target
+            && let Err(ProbeError::Guard4 { sgid }) = check_g4(config, &target.as_server_groups)
+        {
+            return Err(CaseRejection::G4 {
+                case: case.name.clone(),
+                sgid,
+            });
+        }
+        // G4 de los `group` de las ACCIONES de rangos (Fase 2), sólo la
+        // parte numérica (offline); los nombres los valida el runner online.
+        for action in &case.actions {
+            if let Some(group) = modulo::action_server_group_ref(action)
+                && let Ok(sgid) = group.trim().parse::<u32>()
+                && config.protects_group(sgid)
+            {
+                return Err(CaseRejection::G4 {
+                    case: case.name.clone(),
+                    sgid,
+                });
+            }
         }
         // G5: sólo con test_mode (la helper devuelve Ok si está apagado).
         if let Err(cause) = actions_respect_test_prefix(config, &case.actions) {
@@ -533,7 +709,7 @@ impl BotServer {
     /// SÓLO se exigen en modo test (`BOT_EDICION_TEST_MODE=1`,
     /// desarrollo). Los probes se limpian solos siempre; después corre el
     /// barrido de huérfanas como red de seguridad.
-    /// Ejemplo / Example: {"cases":[{"name":"vip","as_server_groups":[],"actions":[{"JoinChannel":{"path":"Default Channel"}}],"expect":"any"}],"lang":"es"}
+    /// Ejemplo / Example: {"cases":[{"name":"moderador","as_server_groups":[38],"target":{"as_server_groups":[]},"scratch_group":{},"actions":[{"AddToServerGroup":{"group":"Member"}},{"SetClientPermission":{"name":"i_client_talk_power","value":40}},{"SetGroupPermission":{"name":"b_channel_create_temporary","value":1}}],"expect":["allowed","any","any"]}],"lang":"es"}
     #[tool(name = "probe_run")]
     async fn probe_run(
         &self,
@@ -685,6 +861,13 @@ mod tests {
             name: "vip".to_owned(),
             as_server_groups: vec![12, 15],
             as_channel_group: Some((6, "[mcp-test] scn-restricted".to_owned())),
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![16],
+                as_channel_group: None,
+            }),
+            scratch_group: Some(ScenarioScratch {
+                copy_from: Some("16".to_owned()),
+            }),
             actions: vec![
                 ScenarioAction::JoinChannel {
                     path: "restricted".to_owned(),
@@ -758,6 +941,9 @@ mod tests {
             json,
             "misma representación JSON que 4.3"
         );
+        // Nombres JSON EXACTOS de los campos nuevos (Fase 1).
+        assert_eq!(json["target"]["as_server_groups"][0], 16);
+        assert_eq!(json["scratch_group"]["copy_from"], "16");
 
         // Expect::All viaja como string plano (untagged), igual que 4.3.
         let all: ScenarioCaseArg = serde_json::from_value(json!({
@@ -792,6 +978,8 @@ mod tests {
             name: "guest".to_owned(),
             as_server_groups: vec![],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![
                 ScenarioAction::JoinChannel {
                     path: "locked".to_owned(),
@@ -844,6 +1032,8 @@ mod tests {
             name: "sa".to_owned(),
             as_server_groups: vec![12, 9],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![],
             expect: Expect::All(ExpectedOutcome::Any),
         };
@@ -859,10 +1049,171 @@ mod tests {
             name: "ok".to_owned(),
             as_server_groups: vec![12],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![],
             expect: Expect::All(ExpectedOutcome::Any),
         };
         assert!(validate_cases(&config, &[normal]).is_ok());
+    }
+
+    /// G4 wiring del TARGET (Fase 1): los grupos de la segunda probe se
+    /// validan IGUAL — un protegido ahí también rechaza el caso antes de
+    /// spawnear, citando el sgid y la regla.
+    #[test]
+    fn validacion_g4_rechaza_los_grupos_del_target() {
+        let config = GuardConfig {
+            protected_server_groups: vec![9],
+            ..GuardConfig::default()
+        };
+        let caso = ScenarioCase {
+            name: "target-sa".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![10, 9],
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let rechazo = validate_cases(&config, &[caso]).expect_err("protegido en el target");
+        assert_eq!(rechazo.code(), "G4");
+        let msg = rechazo.tool_error().message().to_owned();
+        assert!(msg.contains("target-sa"), "nombra el caso: {msg}");
+        assert!(msg.contains('9'), "nombra el sgid: {msg}");
+        assert!(
+            msg.contains("actor or target"),
+            "la regla cubre ambos: {msg}"
+        );
+
+        // Target con grupos normales pasa.
+        let ok = ScenarioCase {
+            name: "target-ok".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![10],
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        assert!(validate_cases(&config, &[ok]).is_ok());
+    }
+
+    /// Acciones de rangos/permisos (Fase 2): el espejo `*Arg` reconstruye
+    /// el caso real de bed-core 1-a-1 (roundtrip) y `validate_cases`
+    /// aplica el G4 de acciones SÓLO en la parte offline (grupo como id
+    /// numérico); los `group` por NOMBRE pasan aquí y los valida el runner
+    /// online contra el listado de la admin (no hay catálogo de grupos
+    /// offline). `SetChannelGroup` queda fuera del G4 (protege grupos de
+    /// SERVER; ver la doc de `action_server_group_ref`).
+    #[test]
+    fn acciones_de_rangos_roundtrip_y_g4_numerico_offline() {
+        // Roundtrip del JSON del ejemplo del docstring (caso moderador).
+        let args: ProbeRunArgs = serde_json::from_value(json!({
+            "cases": [{
+                "name": "moderador",
+                "as_server_groups": [38],
+                "target": { "as_server_groups": [] },
+                "scratch_group": {},
+                "actions": [
+                    { "AddToServerGroup": { "group": "Member" } },
+                    { "SetClientPermission": { "name": "i_client_talk_power", "value": 40 } },
+                    { "SetGroupPermission": { "name": "b_channel_create_temporary", "value": 1 } }
+                ],
+                "expect": ["allowed", "any", "any"]
+            }],
+            "lang": "es"
+        }))
+        .expect("args del caso moderador");
+        let case: ScenarioCase = args.cases[0].clone().into();
+        assert_eq!(case.name, "moderador");
+        assert_eq!(
+            case.target.as_ref().map(|t| t.as_server_groups.clone()),
+            Some(vec![])
+        );
+        assert_eq!(
+            case.scratch_group,
+            Some(ScenarioScratch { copy_from: None })
+        );
+        assert_eq!(
+            case.actions,
+            vec![
+                ScenarioAction::AddToServerGroup {
+                    group: "Member".to_owned()
+                },
+                ScenarioAction::SetClientPermission {
+                    name: "i_client_talk_power".to_owned(),
+                    value: 40,
+                },
+                ScenarioAction::SetGroupPermission {
+                    name: "b_channel_create_temporary".to_owned(),
+                    value: 1,
+                },
+            ]
+        );
+        assert_eq!(
+            case.expect,
+            Expect::Per(vec![
+                ExpectedOutcome::Allowed,
+                ExpectedOutcome::Any,
+                ExpectedOutcome::Any,
+            ])
+        );
+
+        // G4 numérico OFFLINE: `AddToServerGroup { group: "9" }` protegido
+        // → rechazo que nombra el caso y el sgid.
+        let config = GuardConfig {
+            protected_server_groups: vec![9],
+            ..GuardConfig::default()
+        };
+        let malo = ScenarioCase {
+            name: "grant-sa".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![],
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![ScenarioAction::AddToServerGroup {
+                group: "9".to_owned(),
+            }],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let rechazo = validate_cases(&config, std::slice::from_ref(&malo)).expect_err("G4");
+        assert_eq!(rechazo.code(), "G4");
+        let msg = rechazo.tool_error().message().to_owned();
+        assert!(msg.contains("grant-sa"), "nombra el caso: {msg}");
+        assert!(msg.contains('9'), "nombra el sgid: {msg}");
+
+        // Por NOMBRE pasa aquí (offline no hay listado): lo valida el
+        // runner online antes de spawnear.
+        let nombre = ScenarioCase {
+            actions: vec![ScenarioAction::RemoveFromServerGroup {
+                group: "Server Admin".to_owned(),
+            }],
+            ..malo.clone()
+        };
+        assert!(
+            validate_cases(&config, std::slice::from_ref(&nombre)).is_ok(),
+            "el nombre se valida ONLINE (runner), no offline"
+        );
+
+        // SetChannelGroup con id que coincide con un sgid protegido NO se
+        // bloquea (G4 sólo cubre grupos de server; falso positivo).
+        let chgrp = ScenarioCase {
+            actions: vec![ScenarioAction::SetChannelGroup {
+                group: "9".to_owned(),
+                path: "Lobby".to_owned(),
+            }],
+            ..malo
+        };
+        assert!(validate_cases(&config, std::slice::from_ref(&chgrp)).is_ok());
     }
 
     /// Resultado sintético rápido (una fila DENIED con permiso).

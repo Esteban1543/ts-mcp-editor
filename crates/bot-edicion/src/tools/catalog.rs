@@ -643,13 +643,22 @@ fn value_semantics(kind: PermKind) -> String {
 /// Glosario corto de semántica de valores (bilingüe; equivalente compacto
 /// del campo `glossary` de `data/permissions_catalog.json`).
 const GLOSSARY_LINE: &str = "Values can be negated (subtracts the grant) and can set skip \
-(channel-group skip flag). Powers follow the TS3 model: the acting side's i_*_power must \
-exceed the target side's i_*_needed_*_power. Modifying a permission needs \
-i_needed_modify_power_X or b_permission_modify_power_ignore. / Los valores pueden estar \
-negados (resta la concesión) y pueden activar skip (flag de salto del grupo de canal). Los \
-poderes siguen el modelo TS3: el i_*_power de quien actúa debe superar el \
-i_*_needed_*_power del otro lado. Modificar un permiso requiere i_needed_modify_power_X o \
-b_permission_modify_power_ignore.";
+(channel-group skip flag). Powers follow the TS3 model: the acting side's i_*_power must meet \
+or exceed the target side's i_*_needed_*_power (>= on TeaSpeak 1.5.6). Writing a permission \
+passes a gate per target: server groups need i_server_group_modify_power (175), clients need \
+i_client_permission_modify_power (201) >= the target's i_client_needed_permission_modify_power \
+(202), channel groups need i_channel_group_member_add_power (185); on server groups the value \
+written is capped by the writer's own i_permission_modify_power (197). Grant halves (id|0x8000) \
+are READ-ONLY over the client protocol (visible via permoverview / perm_explain). / Los valores \
+pueden estar negados (resta la concesión) y pueden activar skip (flag de salto del grupo de \
+canal). Los poderes siguen el modelo TS3: el i_*_power de quien actúa debe alcanzar el \
+i_*_needed_*_power del otro lado (>= en TeaSpeak 1.5.6). Escribir un permiso cruza una \
+compuerta según destino: grupos de servidor exigen i_server_group_modify_power (175), clientes \
+exigen i_client_permission_modify_power (201) >= el i_client_needed_permission_modify_power \
+(202), grupos de canal exigen i_channel_group_member_add_power (185); en grupos de servidor el \
+valor escrito queda tapado por el i_permission_modify_power (197) de quien escribe. Las mitades \
+grant (id|0x8000) son de solo lectura por el protocolo de cliente (visibles via permoverview / \
+perm_explain).";
 
 /// Core de `permission_get`: ficha completa de UN permiso (entrada merged +
 /// semántica de valores + glosario). Desconocido → error visible con ≤3

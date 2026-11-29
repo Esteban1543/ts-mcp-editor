@@ -216,6 +216,44 @@ config — since 0.4.0 the header is ALWAYS required and must be exactly
 `Authorization: Bearer <value>` with the same value as
 `BOT_EDICION_HTTP_TOKEN` in `.env`. Restart the client after the change.
 
+### 11. Permission denied: which permission governs
+
+**Symptom:** a tool (or a `probe_run` row) fails with `2568 insufficient
+client permissions failed_permid=<id>` and you want to know WHICH
+permission tipped it over.
+
+**Fix:** the `failed_permid` names the EXACT permission that was missing
+(`permission_get` resolves the id to its name); it NEVER carries the
+grant bit `0x8000`. Command → gate (evidence: `spikes/phase1-grant`,
+TeaSpeak 1.5.6):
+
+| Command | What `failed_permid` names |
+|---|---|
+| `servergroupaddclient` / `servergroupdelclient` | the client gate 202 `i_client_needed_permission_modify_power`, or 177 `i_server_group_member_add_power` (adding YOURSELF: 178 `i_server_group_self_add_power`) |
+| `setclientchannelgroup` | 185 `i_channel_group_member_add_power` |
+| `clientaddperm` (`SetClientPermission`) | the client gate 202, or 197 `i_permission_modify_power` |
+| `servergroupaddperm` / any write to a GROUP | 175 `i_server_group_modify_power` (gate), then 197 `i_permission_modify_power` (value ceiling) |
+
+Two ceilings to remember:
+
+* **The bot's own value ceiling:** the admin bot cannot write VALUES
+  above its `i_permission_modify_power` (197) — in the dev fixture, 75.
+  To allow higher values, raise that permission (and its grant) from a
+  client with more power; the denial comes back as `2568` naming 197.
+* **Grants are read-only:** the grant half of every permission
+  (`id|0x8000`) can be SEEN (`permoverview`; `perm_explain` reports it
+  as the "grant/needed: no decide" row) but never written or deleted
+  over the client protocol on TeaSpeak 1.5.6.
+
+Probe-specific symptoms:
+
+* A case with `target` requires `probe_concurrency >= 2` in the profile
+  (actor and target are two simultaneous connections); with a lower
+  limit the case fails as a single `(setup)` row before anyone connects.
+* Zombie group memberships after a crash (they block `servergroupdel`
+  with 4867 "the target group isn't empty"): `probe_cleanup` / the orphan
+  sweep removes them BEFORE the `clientdbdelete`.
+
 ---
 
 ## Español
@@ -427,3 +465,41 @@ docker run -d --name bot-edicion --restart unless-stopped \
 config del cliente — desde 0.4.0 la cabecera SIEMPRE se exige y debe ser
 exactamente `Authorization: Bearer <valor>`, con el mismo valor de
 `BOT_EDICION_HTTP_TOKEN` en `.env`. Reinicia el cliente tras el cambio.
+
+### 11. Permiso denegado: qué permiso manda
+
+**Síntoma:** una tool (o una fila de `probe_run`) falla con `2568
+insufficient client permissions failed_permid=<id>` y quieres saber QUÉ
+permiso faltó.
+
+**Solución:** el `failed_permid` nombra el permiso EXACTO que faltó
+(`permission_get` resuelve el id a su nombre); NUNCA trae el bit de
+grant `0x8000`. Tabla comando → compuerta (evidencia:
+`spikes/phase1-grant`, TeaSpeak 1.5.6):
+
+| Comando | Lo que nombra `failed_permid` |
+|---|---|
+| `servergroupaddclient` / `servergroupdelclient` | la compuerta de cliente 202 `i_client_needed_permission_modify_power`, o 177 `i_server_group_member_add_power` (añadirse a SÍ mismo: 178 `i_server_group_self_add_power`) |
+| `setclientchannelgroup` | 185 `i_channel_group_member_add_power` |
+| `clientaddperm` (`SetClientPermission`) | la compuerta de cliente 202, o 197 `i_permission_modify_power` |
+| `servergroupaddperm` / cualquier escritura a un GRUPO | 175 `i_server_group_modify_power` (compuerta), luego 197 `i_permission_modify_power` (techo de valor) |
+
+Dos techos para recordar:
+
+* **El techo del propio bot:** el bot admin no puede escribir VALORES
+  superiores a su `i_permission_modify_power` (197) — en el fixture dev,
+  75. Para valores mayores, sube ese permiso (y su grant) desde un
+  cliente con más poder; la denegación vuelve como `2568` nombrando 197.
+* **Los grants son de solo lectura:** la mitad grant de cada permiso
+  (`id|0x8000`) se puede VER (`permoverview`; `perm_explain` la reporta
+  como la fila "grant/needed: no decide") pero jamás se escribe ni se
+  borra por el protocolo de cliente en TeaSpeak 1.5.6.
+
+Síntomas propios de las probes:
+
+* Un caso con `target` exige `probe_concurrency >= 2` en el perfil
+  (actor y objetivo son dos conexiones simultáneas); con un límite menor
+  el caso falla como UNA fila `(setup)` antes de que nadie se conecte.
+* Membresías zombi tras una caída (bloquean `servergroupdel` con 4867
+  "the target group isn't empty"): `probe_cleanup` / el barrido de
+  huérfanas las quita ANTES del `clientdbdelete`.

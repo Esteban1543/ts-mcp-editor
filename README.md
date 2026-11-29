@@ -129,6 +129,66 @@ VS Code, stdio, MCP Inspector) y quickstart de primera sesión:
 propia IA con `server_connect` usando una privilege key de Server Admin de
 un solo uso (se consume y jamás se guarda ni se loguea).
 
+## Probar quién puede dar rangos y permisos
+
+Cada caso de `probe_run` levanta un cliente probe REAL y desechable
+(`Bot Edicion (TESTER-…)`), le asigna los `as_server_groups` (sgids tal
+cual, copiados de `group_list`) e intenta las acciones en orden con su
+propia conexión; la tabla de salida compara TU predicción (`expect`:
+`allowed` / `denied` / `any` por acción) con lo que el servidor respondió,
+y al final limpia todo (con barrido de huérfanas como red de seguridad).
+Dos piezas opcionales del caso amplían el alcance:
+
+* **`target`**: un SEGUNDO probe desechable sobre el que recaen las
+  acciones de rangos/permisos (exige `probe_concurrency >= 2` del
+  perfil; si no, el caso devuelve una fila `(setup)` y no conecta a
+  nadie).
+* **`scratch_group`**: un grupo de servidor temporal que crea y borra el
+  runner (opcionalmente COPIA de otro con `copy_from`); lo usa
+  `SetGroupPermission`.
+
+Las cinco acciones de rangos/permisos y qué prueba cada una:
+
+| Acción | Comando en el cable | Qué prueba |
+|---|---|---|
+| `AddToServerGroup` | `servergroupaddclient` | si el actor puede DAR ese rango al target |
+| `RemoveFromServerGroup` | `servergroupdelclient` | si el actor puede QUITAR ese rango |
+| `SetChannelGroup` | `setclientchannelgroup` | si el actor puede asignar ese grupo de CANAL al target |
+| `SetClientPermission` | `clientaddperm` | si el actor puede escribir ese permiso al cliente target |
+| `SetGroupPermission` | `servergroupaddperm` (sobre el scratch) | si el actor puede escribir ese permiso en un GRUPO |
+
+Ejemplo JSON (una probe "moderador" contra un target pelado y un scratch
+vacío; los nombres de grupo aceptan nombre exacto o sgid):
+
+```json
+{"cases":[{"name":"moderador","as_server_groups":[38],"target":{"as_server_groups":[]},
+"scratch_group":{},"actions":[{"AddToServerGroup":{"group":"Member"}},
+{"SetClientPermission":{"name":"i_client_talk_power","value":40}},
+{"SetGroupPermission":{"name":"b_channel_create_temporary","value":1}}],
+"expect":["allowed","denied","denied"]}],"lang":"es"}
+```
+
+El modelo REAL de compuertas (evidencia del spike
+`spikes/phase1-grant` sobre el fixture TeaSpeak 1.5.6; la comparación es
+`>=` — alcanzar basta, 75 vs 75 pasa — y `failed_permid` nombra SIEMPRE
+el permiso exacto que faltó):
+
+| Operación | La rige | Contra |
+|---|---|---|
+| Dar/quitar un rango de servidor | `i_server_group_member_add_power` (177) | `i_server_group_needed_member_add_power` (179) del grupo |
+| Auto-asignarse un rango | `i_server_group_self_add_power` (178) | needed del grupo |
+| Asignar un grupo de canal | `i_channel_group_member_add_power` (185) | needed equivalente |
+| Escribir permisos a un CLIENTE | `i_client_permission_modify_power` (201) | `i_client_needed_permission_modify_power` (202) del objetivo (misma compuerta para `servergroupaddclient`/`delclient`) |
+| El VALOR escrito en un grupo | techo = `i_permission_modify_power` (197) de quien escribe | por encima → `2568/197` (también para el bot admin) |
+| Tocar un grupo de servidor (addperm/delperm) | `i_server_group_modify_power` (175) | needed del grupo |
+
+Y una regla que sorprende: la mitad **grant** de cada permiso (bit
+`0x8000`) es de SOLO LECTURA por el protocolo de cliente en TeaSpeak
+1.5.6 — `perm_explain` la muestra como la fila "grant/needed: no decide"
+pero no hay forma de escribirla ni borrarla. La tabla comando → permiso
+de cada denegación `2568` está en
+[docs/troubleshooting.md](docs/troubleshooting.md) (§"Permiso denegado").
+
 ## Seguridad
 
 * La key Bearer es **obligatoria** por HTTP: no hay forma de desactivarla;

@@ -605,8 +605,11 @@ mod tests {
                         // Las claves PascalCase son el TAG de una variante de
                         // enum externamente etiquetado de serde (p. ej. las
                         // acciones de `probe_run`: `JoinChannel`, `MoveTo`,
-                        // …): no son un argumento de la IA y no llevan
-                        // description propia (la trae la rama). Se saltan.
+                        // `AddToServerGroup`, `RemoveFromServerGroup`,
+                        // `SetChannelGroup`, `SetClientPermission`,
+                        // `SetGroupPermission`, …): no son un argumento de
+                        // la IA y no llevan description propia (la trae la
+                        // rama). Se saltan.
                         if prop.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                             continue;
                         }

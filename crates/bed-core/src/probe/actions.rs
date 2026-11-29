@@ -39,6 +39,36 @@
 //!   delete es ESTRICTA (75 vs 75 → 2568, mientras modify 75 vs 75 pasa):
 //!   quien pruebe delete debe superar el needed del canal, no igualarlo.
 //!
+//! # Acciones de rangos/permisos sobre un TARGET (Fase 2; cable F0, spike
+//! `spikes/phase1-grant`)
+//!
+//! Las cinco acciones nuevas actúan sobre OTRO cliente desechable
+//! (`ActionCtx::target_cldbid`) o sobre el grupo scratch del caso
+//! ([`ActionCtx::scratch_sgid`]); los ids viajan resueltos en el ctx y sin
+//! ellos `build_command` NO construye comando (`Error{id: 0}` sin tocar la
+//! red). Hechos del cable que rigen sus veredictos:
+//!
+//! * `AddToServerGroup`/`RemoveFromServerGroup` (`servergroupaddclient` /
+//!   `servergroupdelclient`): la denegación es SIEMPRE `2568 failed_permid`
+//!   SIN bit 0x8000, y nombra la COMPUERTA de cliente (202,
+//!   `i_client_needed_permission_modify_power`) o el poder específico de la
+//!   operación (177 `i_server_group_member_add_power`), con semántica `>=`
+//!   contra `i_server_group_needed_member_add_power` del grupo objetivo.
+//!   Re-asignar un grupo ya asignado NO es idempotente: el server responde
+//!   **531** (fila `Error`, es el experimento).
+//! * `SetChannelGroup` (`setclientchannelgroup`): compuerta 185
+//!   (`i_channel_group_member_add_power`).
+//! * `SetClientPermission` (`clientaddperm`): compuerta 201/202; SIN techo
+//!   de valor observado (F0 E4: un valor por encima del propio poder pasa).
+//! * `SetGroupPermission` (`servergroupaddperm` sobre el SCRATCH): techo
+//!   GLOBAL de valor = el propio `i_permission_modify_power` del actor
+//!   (2568/197 al escribir valores por encima en GRUPOS).
+//!
+//! El nombre del permiso se NORMALIZA (U+0332, D6) ANTES de viajar y NO se
+//! valida contra el catálogo: un nombre desconocido responde 2562 y esa
+//! fila ES el experimento. JAMÁS se envía la mitad grant (bit 0x8000 — F0
+//! 0.3: no es escribible por el protocolo de cliente).
+//!
 //! # Split puro (para poder probar sin conexión)
 //!
 //! * [`build_command`] — acción + ctx → [`CommandBuilder`] (o el motivo por
@@ -85,6 +115,7 @@ use bed_conn::codec::{CommandBuilder, Part};
 use bed_conn::error::TsError;
 
 use crate::api::{ApiError, ServerApi};
+use crate::catalog::Catalog;
 use crate::model::PermTarget;
 use crate::resolve::{ChannelRef, resolve_channel};
 
@@ -123,6 +154,21 @@ pub struct ActionCtx {
     /// server, vía admin — [`max_group_perm`]); lo usa el veredicto
     /// `Computed` de `RequestTalkPower`.
     pub probe_perm_values: HashMap<String, i64>,
+    /// cldbid de la probe TARGET del caso (el "otro bot" sobre el que actúan
+    /// las acciones de rangos/permisos de la Fase 2). `None` (o 0 = nunca
+    /// resolvió) → `Error{id: 0}` SIN red para esas acciones.
+    pub target_cldbid: Option<u32>,
+    /// Grupos de SERVER por nombre normalizado (D6) → sgid, desde el
+    /// listado de la admin (`server_groups()`); lo usan
+    /// `AddToServerGroup`/`RemoveFromServerGroup` para resolver `group`
+    /// (nombre primero, fallback id numérico).
+    pub group_ids: HashMap<String, u32>,
+    /// Grupos de CANAL por nombre normalizado (D6) → cgid, desde el
+    /// listado de la admin (`channel_groups()`); lo usa `SetChannelGroup`.
+    pub channel_group_ids: HashMap<String, u32>,
+    /// sgid del grupo SCRATCH del caso (`ScenarioCase::scratch_group`,
+    /// creado y borrado por el runner); lo usa `SetGroupPermission`.
+    pub scratch_sgid: Option<u32>,
 }
 
 /// Acción que una probe intenta con SU PROPIA conexión (4.2).
@@ -162,6 +208,31 @@ pub enum ProbeAction {
     /// Listar archivos del área de archivos del canal
     /// (`channelfilelist cid=… path=/`).
     ListFiles { path: String },
+    /// Añadir la probe TARGET a un grupo de server (`servergroupaddclient
+    /// sgid=… cldbid=<target>`). `group` acepta nombre exacto o id numérico
+    /// (resuelto en [`ActionCtx::group_ids`]); sin target → `Error{id: 0}`
+    /// sin red. F0: la denegación (2568) nombra la compuerta 202 o el poder
+    /// 177 (semántica `>=`); re-asignar un grupo ya asignado responde 531.
+    AddToServerGroup { group: String },
+    /// Quitar a la probe TARGET de un grupo de server (`servergroupdelclient
+    /// sgid=… cldbid=<target>`). Misma resolución y compuertas que
+    /// [`ProbeAction::AddToServerGroup`].
+    RemoveFromServerGroup { group: String },
+    /// Ponerle un grupo de CANAL a la probe TARGET en un canal
+    /// (`setclientchannelgroup cgid=… cid=… cldbid=<target>`). F0: compuerta
+    /// 185 (`i_channel_group_member_add_power`).
+    SetChannelGroup { group: String, path: String },
+    /// Escribir UN permiso en la fila de DB de la probe TARGET
+    /// (`clientaddperm cldbid=… permsid=… permvalue=… permnegated=0
+    /// permskip=0`). El nombre se NORMALIZA (U+0332, D6) y NO se valida
+    /// contra el catálogo (un desconocido responde 2562 — es el
+    /// experimento). F0: compuerta 201/202, sin techo de valor observado.
+    SetClientPermission { name: String, value: i64 },
+    /// Escribir UN permiso en el grupo SCRATCH del caso (`servergroupaddperm
+    /// sgid=<scratch> permsid=… permvalue=… permnegated=0 permskip=0`); sin
+    /// `scratch_group` → `Error{id: 0}` sin red. F0: techo GLOBAL de valor =
+    /// `i_permission_modify_power` del actor (2568/197).
+    SetGroupPermission { name: String, value: i64 },
 }
 
 /// Resultado de una acción (compacto y legible para la IA, D10: Display EN).
@@ -405,6 +476,47 @@ fn build_command(action: &ProbeAction, ctx: &ActionCtx) -> Result<CommandBuilder
         ProbeAction::ListFiles { path } => CommandBuilder::new("channelfilelist")
             .arg("cid", resolve_cid(ctx, path)?)
             .arg("path", "/"),
+        ProbeAction::AddToServerGroup { group } => {
+            let cldbid = resolve_target_cldbid(ctx)?;
+            let sgid = resolve_group_id(&ctx.group_ids, group)?;
+            CommandBuilder::new("servergroupaddclient")
+                .arg("sgid", sgid)
+                .arg("cldbid", cldbid)
+        }
+        ProbeAction::RemoveFromServerGroup { group } => {
+            let cldbid = resolve_target_cldbid(ctx)?;
+            let sgid = resolve_group_id(&ctx.group_ids, group)?;
+            CommandBuilder::new("servergroupdelclient")
+                .arg("sgid", sgid)
+                .arg("cldbid", cldbid)
+        }
+        ProbeAction::SetChannelGroup { group, path } => {
+            let cgid = resolve_group_id(&ctx.channel_group_ids, group)?;
+            let cid = resolve_cid(ctx, path)?;
+            let cldbid = resolve_target_cldbid(ctx)?;
+            CommandBuilder::new("setclientchannelgroup")
+                .arg("cgid", cgid)
+                .arg("cid", cid)
+                .arg("cldbid", cldbid)
+        }
+        ProbeAction::SetClientPermission { name, value } => {
+            let cldbid = resolve_target_cldbid(ctx)?;
+            CommandBuilder::new("clientaddperm")
+                .arg("cldbid", cldbid)
+                .arg("permsid", Catalog::normalize(name))
+                .arg("permvalue", *value)
+                .arg("permnegated", 0)
+                .arg("permskip", 0)
+        }
+        ProbeAction::SetGroupPermission { name, value } => {
+            let sgid = resolve_scratch_sgid(ctx)?;
+            CommandBuilder::new("servergroupaddperm")
+                .arg("sgid", sgid)
+                .arg("permsid", Catalog::normalize(name))
+                .arg("permvalue", *value)
+                .arg("permnegated", 0)
+                .arg("permskip", 0)
+        }
         // RequestTalkPower NO llega aquí: run_action lo resuelve como
         // Computed antes de construir comando (ver computed_request_talk_power).
         ProbeAction::RequestTalkPower => {
@@ -431,6 +543,69 @@ fn resolve_clid(ctx: &ActionCtx) -> Result<u32, String> {
          before JoinChannel/MoveTo — clientmove without clid gets the probe disconnected"
             .to_owned()
     })
+}
+
+/// cldbid de la probe TARGET (acciones de rangos/permisos de la Fase 2);
+/// ausente o 0 (nunca resolvió) → motivo claro para `Error{id: 0}` SIN red.
+fn resolve_target_cldbid(ctx: &ActionCtx) -> Result<u32, String> {
+    match ctx.target_cldbid {
+        None => Err(
+            "case has no target; add ScenarioCase.target (a second throwaway probe the \
+             rank/permission actions act upon)"
+                .to_owned(),
+        ),
+        Some(0) => Err(
+            "target probe never resolved a cldbid (0): cannot act on it — the case needs a \
+             target that connected"
+                .to_owned(),
+        ),
+        Some(cldbid) => Ok(cldbid),
+    }
+}
+
+/// sgid del grupo SCRATCH del caso (`SetGroupPermission`); ausente → motivo
+/// claro para `Error{id: 0}` SIN red.
+fn resolve_scratch_sgid(ctx: &ActionCtx) -> Result<u32, String> {
+    ctx.scratch_sgid.ok_or_else(|| {
+        "case has no scratch_group; add ScenarioCase.scratch_group (the runner creates and \
+         deletes a temporary group for SetGroupPermission)"
+            .to_owned()
+    })
+}
+
+/// sgid/cgid de una referencia de grupo (`nombre exacto` o id numérico; el
+/// nombre se normaliza U+0332, D6, antes de mirar el mapa del ctx). Sin
+/// correspondencia → motivo para `Error{id: 0}` SIN tocar la red: el caller
+/// DEBE llenar `ActionCtx.group_ids`/`channel_group_ids` desde los listados
+/// de la admin.
+fn resolve_group_id(ids: &HashMap<String, u32>, group: &str) -> Result<u32, String> {
+    let key = Catalog::normalize(group);
+    if let Some(id) = ids.get(&key) {
+        return Ok(*id);
+    }
+    if let Ok(id) = group.trim().parse::<u32>() {
+        return Ok(id);
+    }
+    Err(format!(
+        "unresolved group '{group}': the caller must resolve group names against the admin \
+         listings (server_groups()/channel_groups()) and fill ActionCtx.group_ids / \
+         channel_group_ids first"
+    ))
+}
+
+/// sgid/cgid de un grupo para el DETALLE de éxito (la resolución real ya
+/// pasó en `build_command`; aquí sólo se recupera el id para la fila).
+fn group_display(ids: &HashMap<String, u32>, group: &str) -> String {
+    ids.get(&Catalog::normalize(group))
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| group.to_owned())
+}
+
+/// cldbid del target para el DETALLE de éxito.
+fn cldbid_display(ctx: &ActionCtx) -> String {
+    ctx.target_cldbid
+        .map(|cldbid| cldbid.to_string())
+        .unwrap_or_else(|| "?".to_owned())
 }
 
 /// Veredicto `Computed` de pedir talk power (puro): ¿tiene la probe
@@ -543,6 +718,45 @@ fn allowed_outcome(action: &ProbeAction, parts: &[Part], ctx: &ActionCtx) -> Pro
                 None => allowed(format!("listed {entries} file entries")),
             }
         }
+        // Acciones de rangos/permisos (Fase 2): la resolución ya pasó en
+        // build_command (sólo llegan aquí tras un servergroupaddclient/del
+        // aceptado); los helpers de display sólo RECUPERAN los ids para la
+        // fila, con el raw como respaldo.
+        ProbeAction::AddToServerGroup { group } => allowed(format!(
+            "added sgid={} to cldbid={}",
+            group_display(&ctx.group_ids, group),
+            cldbid_display(ctx)
+        )),
+        ProbeAction::RemoveFromServerGroup { group } => allowed(format!(
+            "removed sgid={} from cldbid={}",
+            group_display(&ctx.group_ids, group),
+            cldbid_display(ctx)
+        )),
+        ProbeAction::SetChannelGroup { group, path } => {
+            let cid_note = match ctx.channel_ids.get(path) {
+                Some(cid) => format!("cid={cid} "),
+                None => String::new(),
+            };
+            allowed(format!(
+                "set channel group cgid={} {cid_note}for cldbid={}",
+                group_display(&ctx.channel_group_ids, group),
+                cldbid_display(ctx)
+            ))
+        }
+        ProbeAction::SetClientPermission { name, value } => allowed(format!(
+            "set client perm '{}'={} on cldbid={}",
+            Catalog::normalize(name),
+            value,
+            cldbid_display(ctx)
+        )),
+        ProbeAction::SetGroupPermission { name, value } => allowed(format!(
+            "set group perm '{}'={} on sgid={}",
+            Catalog::normalize(name),
+            value,
+            ctx.scratch_sgid
+                .map(|sgid| sgid.to_string())
+                .unwrap_or_else(|| "?".to_owned())
+        )),
         // Alcanjable solo vía run_action/build_command directo; el computed
         // vive en computed_request_talk_power.
         ProbeAction::RequestTalkPower => ProbeOutcome::Error {
@@ -578,6 +792,9 @@ mod tests {
             own_channel: own,
             own_clid: clid,
             probe_perm_values: HashMap::new(),
+            // Campos de la Fase 2 (target/grupos/scratch): default = None y
+            // sin ids; los tests que los usan los rellenan a mano.
+            ..ActionCtx::default()
         }
     }
 
@@ -1124,6 +1341,239 @@ mod tests {
                 channel_ids: ctx.channel_ids.clone(),
                 ..ActionCtx::default()
             }
+        );
+    }
+
+    // ---- Fase 2: rangos/permisos sobre target/scratch ----
+
+    /// Contexto con los ids de la Fase 2 (target, grupos, scratch).
+    fn ctx_fase2() -> ActionCtx {
+        let mut ctx = ctx_of(&[("Lobby", 9)], None, None, &[]);
+        ctx.target_cldbid = Some(5);
+        ctx.group_ids.insert("Miembros".to_owned(), 12);
+        ctx.channel_group_ids.insert("Nuevo".to_owned(), 8);
+        ctx.scratch_sgid = Some(384);
+        ctx
+    }
+
+    /// Comandos EXACTOS de las tres acciones de rangos: resolución por
+    /// nombre (`Miembros` → 12), por id numérico (`"12"` sin mapa) y la
+    /// ruta del canal (`Lobby` → 9).
+    #[test]
+    fn build_rangos_resuelven_grupo_y_target() {
+        let ctx = ctx_fase2();
+        let add = build_command(
+            &ProbeAction::AddToServerGroup {
+                group: "Miembros".into(),
+            },
+            &ctx,
+        )
+        .expect("comando");
+        assert_eq!(add.to_line(), "servergroupaddclient sgid=12 cldbid=5");
+
+        let del = build_command(
+            &ProbeAction::RemoveFromServerGroup { group: "12".into() },
+            &ctx,
+        )
+        .expect("comando");
+        assert_eq!(del.to_line(), "servergroupdelclient sgid=12 cldbid=5");
+
+        let chgrp = build_command(
+            &ProbeAction::SetChannelGroup {
+                group: "Nuevo".into(),
+                path: "Lobby".into(),
+            },
+            &ctx,
+        )
+        .expect("comando");
+        assert_eq!(
+            chgrp.to_line(),
+            "setclientchannelgroup cgid=8 cid=9 cldbid=5"
+        );
+    }
+
+    /// `clientaddperm`/`servergroupaddperm`: el nombre del permiso se
+    /// NORMALIZA (U+0332, D6) ANTES de viajar y las flags van a 0 (F0: sin
+    /// bit 0x8000 jamás).
+    #[test]
+    fn build_permisos_normalizan_el_nombre_y_usan_scratch() {
+        let ctx = ctx_fase2();
+        let client_perm = build_command(
+            &ProbeAction::SetClientPermission {
+                name: "i_client_talk\u{0332}_power".into(),
+                value: 50,
+            },
+            &ctx,
+        )
+        .expect("comando");
+        assert_eq!(
+            client_perm.to_line(),
+            "clientaddperm cldbid=5 permsid=i_client_talk_power permvalue=50 permnegated=0 \
+             permskip=0"
+        );
+
+        let group_perm = build_command(
+            &ProbeAction::SetGroupPermission {
+                name: " b_channel_create_temporary ".into(),
+                value: 1,
+            },
+            &ctx,
+        )
+        .expect("comando");
+        assert_eq!(
+            group_perm.to_line(),
+            "servergroupaddperm sgid=384 permsid=b_channel_create_temporary permvalue=1 \
+             permnegated=0 permskip=0"
+        );
+    }
+
+    /// Sin target / sin scratch / grupo sin resolver → `Err` con motivo
+    /// claro y SIN comando (`run_action` lo convierte en `Error{id: 0}` sin
+    /// llamar a `exec`: por construcción no hay viaje al server).
+    #[test]
+    fn build_rangos_sin_target_o_scratch_o_grupo_fallan_sin_comando() {
+        let vacio = ctx_of(&[], None, None, &[]);
+        let err = build_command(
+            &ProbeAction::AddToServerGroup {
+                group: "Miembros".into(),
+            },
+            &vacio,
+        )
+        .expect_err("sin target");
+        assert!(err.contains("case has no target"), "got: {err}");
+
+        let err = build_command(
+            &ProbeAction::SetGroupPermission {
+                name: "x".into(),
+                value: 1,
+            },
+            &vacio,
+        )
+        .expect_err("sin scratch");
+        assert!(err.contains("case has no scratch_group"), "got: {err}");
+
+        // Con target pero grupo desconocido (ni nombre ni id): el chequeo
+        // del target pasa y el del grupo falla con su motivo propio.
+        let sin_grupo = ctx_fase2();
+        let err = build_command(
+            &ProbeAction::RemoveFromServerGroup {
+                group: "Fantasma".into(),
+            },
+            &sin_grupo,
+        )
+        .expect_err("grupo sin resolver");
+        assert!(err.contains("unresolved group 'Fantasma'"), "got: {err}");
+
+        // Target que nunca resolvió cldbid (0) → mensaje propio.
+        let mut sin_cldbid = ctx_fase2();
+        sin_cldbid.target_cldbid = Some(0);
+        let err = build_command(
+            &ProbeAction::SetClientPermission {
+                name: "x".into(),
+                value: 1,
+            },
+            &sin_cldbid,
+        )
+        .expect_err("target sin cldbid");
+        assert!(err.contains("never resolved a cldbid"), "got: {err}");
+    }
+
+    /// Detalles `Allowed` EXACTOS de las cinco acciones (los ids que la IA
+    /// necesita para leer la tabla).
+    #[test]
+    fn allowed_de_las_acciones_de_rangos_lleva_los_ids() {
+        let ctx = ctx_fase2();
+        let add = ProbeAction::AddToServerGroup {
+            group: "Miembros".into(),
+        };
+        let del = ProbeAction::RemoveFromServerGroup { group: "12".into() };
+        let chgrp = ProbeAction::SetChannelGroup {
+            group: "Nuevo".into(),
+            path: "Lobby".into(),
+        };
+        let client_perm = ProbeAction::SetClientPermission {
+            name: "i_client_talk_power".into(),
+            value: 50,
+        };
+        let group_perm = ProbeAction::SetGroupPermission {
+            name: "b_channel_create_temporary".into(),
+            value: 1,
+        };
+        assert_eq!(
+            map_outcome(&add, Ok(vec![]), &ctx),
+            ProbeOutcome::Allowed {
+                detail: "added sgid=12 to cldbid=5".to_owned(),
+            }
+        );
+        assert_eq!(
+            map_outcome(&del, Ok(vec![]), &ctx),
+            ProbeOutcome::Allowed {
+                detail: "removed sgid=12 from cldbid=5".to_owned(),
+            }
+        );
+        assert_eq!(
+            map_outcome(&chgrp, Ok(vec![]), &ctx),
+            ProbeOutcome::Allowed {
+                detail: "set channel group cgid=8 cid=9 for cldbid=5".to_owned(),
+            }
+        );
+        assert_eq!(
+            map_outcome(&client_perm, Ok(vec![]), &ctx),
+            ProbeOutcome::Allowed {
+                detail: "set client perm 'i_client_talk_power'=50 on cldbid=5".to_owned(),
+            }
+        );
+        assert_eq!(
+            map_outcome(&group_perm, Ok(vec![]), &ctx),
+            ProbeOutcome::Allowed {
+                detail: "set group perm 'b_channel_create_temporary'=1 on sgid=384".to_owned(),
+            }
+        );
+    }
+
+    /// Veredictos del cable EN las acciones de rangos: 2568 resuelve el
+    /// `failed_permid` (197 = i_permission_modify_power, techo global de
+    /// escritura a GRUPOS — F0) y el 531 «already a member» sale tal cual
+    /// como `Error` (es el experimento, no un fallo del arnés).
+    #[test]
+    fn denied_y_531_en_las_acciones_de_rangos() {
+        let mut ctx = ctx_fase2();
+        ctx.perm_names
+            .insert(197, "i_permission_modify_power".to_owned());
+        let outcome = map_outcome(
+            &ProbeAction::SetGroupPermission {
+                name: "b_channel_create_temporary".into(),
+                value: 1,
+            },
+            Err(denied(Some(197))),
+            &ctx,
+        );
+        assert_eq!(
+            outcome,
+            ProbeOutcome::Denied {
+                perm: Some("i_permission_modify_power".to_owned()),
+                id: 2568,
+                msg: "insufficient client permissions".to_owned(),
+            }
+        );
+
+        // 531 (F0: re-asignar un grupo ya asignado NO es idempotente).
+        let outcome = map_outcome(
+            &ProbeAction::AddToServerGroup {
+                group: "Miembros".into(),
+            },
+            Err(ProbeError::Api(ApiError::Server(TsError::from_parts(
+                531,
+                "client is already a member of target group",
+                None,
+                None,
+            )))),
+            &ctx,
+        );
+        assert!(
+            matches!(&outcome, ProbeOutcome::Error { id: 531, msg }
+                if msg.contains("already a member")),
+            "got: {outcome:?}"
         );
     }
 }

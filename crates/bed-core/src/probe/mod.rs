@@ -12,10 +12,14 @@
 //!   ([`Probe::exec`], devuelve [`Part`] — las acciones de 4.2 se construyen
 //!   encima) y recibe grupos vía el admin ([`Probe::assign_groups`]).
 //! * Los canales que un probe crea se siguen con
-//!   [`ProbeManager::track_channel`] para que la limpieza los borre.
+//!   [`ProbeManager::track_channel`] para que la limpieza los borre; los
+//!   grupos scratch del runner de escenarios con
+//!   [`ProbeManager::track_scratch_group`] (el barrido los elimina con
+//!   force=1 si el proceso muere antes).
 //! * [`Probe::cleanup`] / [`ProbeManager::cleanup`] / [`ProbeManager::sweep_orphans`]
-//!   garantizan que no quede nada: conexión, canales seguidos, membresías de
-//!   los grupos asignados y fila de DB.
+//!   garantizan que no quede nada: conexión, canales seguidos, membresías
+//!   (asignadas Y las reales del cldbid — red de seguridad F0 0.7) y fila
+//!   de DB.
 //!
 //! # Reparto de archivos (diseño para poder probarlo)
 //!
@@ -37,10 +41,13 @@
 //!    éxito con nota.
 //! 3. Quitar la membresía de CADA grupo de server asignado al probe
 //!    (`assigned_groups` del registro; `servergroupdelclient` por cldbid,
-//!    best-effort por grupo). ANTES del paso 4 porque en el server REAL
-//!    `clientdbdelete` NO arrastra las filas de membresía (e2e Fase 7: una
-//!    membresía zombi deja el grupo "no vacío" para `servergroupdel` —4867—
-//!    SIN miembros visibles en `servergroupclientlist`).
+//!    best-effort por grupo) MÁS los grupos REALES del cldbid leídos con la
+//!    admin (`servergroupsbyclientid` — RED DE SEGURIDAD, F0 0.7: cubre las
+//!    membresías asignadas por la API que nadie siguió). ANTES del paso 4
+//!    porque en el server REAL `clientdbdelete` NO arrastra las filas de
+//!    membresía (e2e Fase 7: una membresía zombi deja el grupo "no vacío"
+//!    para `servergroupdel` —4867— SIN miembros visibles en
+//!    `servergroupclientlist`).
 //! 4. `clientdbdelete` del cldbid del probe POR CLDBID (G4: JAMÁS por
 //!    nickname). cldbid ya borrado (512) = éxito con nota; cldbid 0 (nunca
 //!    llegó a conectar) = no-op.
@@ -199,10 +206,12 @@ pub struct ProbeInfo {
 /// Resultado de [`ProbeManager::sweep_orphans`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SweepReport {
-    /// Huérfanas eliminadas por completo (entrada fuera del archivo).
+    /// Huérfanas eliminadas por completo (entrada fuera del archivo);
+    /// incluye los grupos scratch barridos con force=1.
     pub swept: usize,
-    /// Fallos por huérfana (`uid: causa`), más el aviso si el archivo de
-    /// estado estaba corrupto (se trató como vacío; no entra en pánico).
+    /// Fallos por huérfana (`uid: causa` / `scratch group N: causa`), más
+    /// el aviso si el archivo de estado estaba corrupto (se trató como
+    /// vacío; no entra en pánico).
     pub errors: Vec<String>,
 }
 

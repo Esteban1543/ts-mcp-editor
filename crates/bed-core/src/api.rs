@@ -184,6 +184,23 @@ pub trait ServerApi: Send + Sync {
     /// el 1281/empty a `None`).
     async fn client_db_info(&self, cldbid: u32) -> Result<Option<ClientRef>, ApiError>;
 
+    /// Grupos de server REALES de un cldbid de la base, VIVOS o ZOMBIS.
+    /// Comando `servergroupsbyclientid cldbid=<id>` (caps 853: OK; sin
+    /// grupos explícitos el server responde 1281 → `Ok(vec![])`).
+    ///
+    /// La usa el cleanup del gestor de probes como RED DE SEGURIDAD (F0
+    /// 0.7 del spike `phase1-grant`: `clientdbdelete` NO arrastra las
+    /// membresías — quedan zombis invisibles para `servergroupclientlist`
+    /// pero vivas para este comando, y bloquean `servergroupdel` con 4867).
+    /// Default: [`ApiError::Unsupported`] — los backends que no pueden
+    /// leerlo degradan a best-effort (el registro `assigned_groups` sigue
+    /// cubriendo lo asignado por el gestor).
+    async fn server_groups_by_client(&self, _cldbid: u32) -> Result<Vec<u32>, ApiError> {
+        Err(ApiError::Unsupported(
+            "server_groups_by_client is not implemented by this backend".to_owned(),
+        ))
+    }
+
     /// Permisos ASIGNADOS en un destino (los 5 niveles). Comandos reales:
     /// `servergrouppermlist sgid=` · `clientpermlist cldbid=` ·
     /// `channelpermlist cid=` · `channelgrouppermlist cgid=` ·

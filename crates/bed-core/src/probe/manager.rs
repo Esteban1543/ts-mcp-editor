@@ -23,12 +23,13 @@
 //!
 //! 1. Desconectar la conexión del probe (slot de clones YA libre — K2).
 //! 2. Canales seguidos, hijos primero (profundidad vía `admin.channels()`).
-//! 3. Quitar la membresía de CADA grupo asignado al probe
-//!    (`set_server_group_member(sgid, cldbid, false)`; registro
-//!    `assigned_groups`) — BEST-EFFORT por grupo: un fallo se anota y se
-//!    continúa. El server REAL NO arrastra las membresías al borrar la fila
-//!    de DB (e2e Fase 7: zombi → `servergroupdel` 4867 sin miembros
-//!    visibles), así que esto va SIEMPRE ANTES del paso 4.
+//! 3. Quitar las membresías del probe (`set_server_group_member(sgid,
+//!    cldbid, false)`; BEST-EFFORT por grupo): los grupos ASIGNADOS del
+//!    registro (`assigned_groups`) MÁS los grupos REALES del cldbid leídos
+//!    con la admin (`servergroupsbyclientid` — RED DE SEGURIDAD, F0 0.7).
+//!    El server REAL NO arrastra las membresías al borrar la fila de DB
+//!    (e2e Fase 7: zombi → `servergroupdel` 4867 sin miembros visibles),
+//!    así que esto va SIEMPRE ANTES del paso 4.
 //! 4. `clientdbdelete` del cldbid (G4: JAMÁS por nickname; 512/768 de una
 //!    limpieza previa = éxito con nota).
 //!
@@ -52,7 +53,7 @@ use bed_conn::identity;
 
 use crate::api::{ApiError, ServerApi};
 use crate::guards::{GuardConfig, GuardedApi};
-use crate::model::Channel;
+use crate::model::{Channel, GroupKind};
 
 use super::state::{ProbeBookkeeping, ProbeRecord, now_unix_secs};
 use super::{ProbeError, ProbeInfo, ProbeParams, SweepReport, check_g4, tester_nickname};
@@ -313,6 +314,35 @@ impl<T: ServerApi + 'static> ProbeManager<T> {
         }
     }
 
+    /// [SOLO TEST] Gestor con fábrica de conexiones INYECTADA: los tests
+    /// offline usan una que falla al instante (sin reintentos de red) para
+    /// ejercitar los caminos post-spawn del runner de escenarios.
+    #[cfg(test)]
+    pub(crate) fn with_factory(
+        admin: Arc<GuardedApi<T>>,
+        params: ProbeParams,
+        factory: Arc<dyn ProbeConnFactory>,
+    ) -> Self {
+        let concurrency = params.concurrency.max(1) as usize;
+        Self {
+            shared: Arc::new(Shared {
+                admin,
+                book: ProbeBookkeeping::new(params.state_path.clone()),
+                params,
+                conns: Mutex::new(HashMap::new()),
+                semaphore: Arc::new(tokio::sync::Semaphore::new(concurrency)),
+                factory,
+            }),
+        }
+    }
+
+    /// [SOLO TEST] Grupos scratch registrados (libro contable): los tests
+    /// del runner verifican que el cleanup deja CERO restos.
+    #[cfg(test)]
+    pub(crate) fn tracked_scratch_groups(&self) -> Vec<u32> {
+        self.shared.book.scratch_groups()
+    }
+
     /// Crea y conecta un probe con sufijo `suffix` (el nickname es
     /// `"{prefix} (TESTER-{suffix})"`, recortado a 30 caracteres por el
     /// sufijo — [`tester_nickname`]).
@@ -403,6 +433,45 @@ impl<T: ServerApi + 'static> ProbeManager<T> {
             .map_err(ProbeError::State)
     }
 
+    /// Sigue un grupo de server SCRATCH creado por el runner de escenarios
+    /// (4.3): queda en el registro y en `probes_state.json` para que el
+    /// cleanup del caso lo borre — o [`ProbeManager::sweep_orphans`] si el
+    /// proceso muere antes. Deber del caller: llamarlo JUSTO después de
+    /// crear el grupo y darlo de baja con [`ProbeManager::untrack_scratch_group`]
+    /// tras borrarlo (patrón `track_channel`).
+    ///
+    /// # Errors
+    /// [`ProbeError::State`] con fallo de escritura.
+    pub async fn track_scratch_group(&self, sgid: u32) -> Result<(), ProbeError> {
+        self.shared
+            .book
+            .track_scratch_group(sgid)
+            .map_err(ProbeError::State)
+    }
+
+    /// Da de baja un grupo scratch YA borrado del server (registro y
+    /// archivo). Idempotente.
+    ///
+    /// # Errors
+    /// [`ProbeError::State`] si la escritura falla (el sgid sigue registrado
+    /// para el barrido).
+    pub async fn untrack_scratch_group(&self, sgid: u32) -> Result<(), ProbeError> {
+        self.shared
+            .book
+            .untrack_scratch_group(sgid)
+            .map(|_| ())
+            .map_err(ProbeError::State)
+    }
+
+    /// Concurrencia configurada (`params.concurrency`, mínimo 1): el runner
+    /// de escenarios (4.3) la consulta para exigir ≥ 2 en casos con target
+    /// (el actor y el target corren SIMULTÁNEOS — F0: máx. ~3 conexiones al
+    /// fixture).
+    #[must_use]
+    pub fn concurrency(&self) -> u32 {
+        self.shared.params.concurrency.max(1)
+    }
+
     /// Limpia UN probe ([`Probe::cleanup`] llega aquí por el puente; el
     /// barrido usa la variante interna por registro). Idempotente.
     ///
@@ -414,8 +483,11 @@ impl<T: ServerApi + 'static> ProbeManager<T> {
 
     /// Barrido de huérfanas: limpia toda entrada de `probes_state.json` que
     /// el registro vivo no conoce (probes de un run anterior que murió con
-    /// panic/crash). El archivo corrupto se trata como vacío y se reporta
-    /// en [`SweepReport::errors`] (sin pánico). Las huérfanas cuyo cleanup
+    /// panic/crash) y los grupos scratch que quedaron sin borrar (mismo
+    /// archivo, `ProbeState::scratch_groups`; `delete_group force=1` — un
+    /// grupo YA inexistente responde 4864 y cuenta como barrido). El
+    /// archivo corrupto se trata como vacío y se reporta en
+    /// [`SweepReport::errors`] (sin pánico). Las huérfanas cuyo cleanup
     /// falla PERMANECEN en el archivo para la pasada siguiente.
     pub async fn sweep_orphans(&self) -> Result<SweepReport, ProbeError> {
         let (orphans, mut errors) = self.shared.book.sweep_plan();
@@ -424,6 +496,30 @@ impl<T: ServerApi + 'static> ProbeManager<T> {
             match self.shared.cleanup_record(&orphan).await {
                 Ok(()) => swept += 1,
                 Err(cause) => errors.push(format!("uid {}: {cause}", orphan.uid)),
+            }
+        }
+        for sgid in self.shared.book.scratch_groups() {
+            match self
+                .shared
+                .admin
+                .delete_group(GroupKind::Server, sgid, true)
+                .await
+            {
+                Ok(()) | Err(ApiError::Server(TsError::Command { id: 4864, .. })) => {
+                    // force=1 borra el grupo con TODAS sus membresías (vivas
+                    // y zombis); 4864 = ya no existía (éxito con nota).
+                    match self.shared.book.untrack_scratch_group(sgid) {
+                        Ok(_) => swept += 1,
+                        Err(cause) => {
+                            errors.push(format!("scratch group {sgid}: {cause}"));
+                        }
+                    }
+                }
+                Err(cause) => {
+                    // El sgid SIGUE registrado: la pasada siguiente lo repasa
+                    // (mismo contrato que las probes cuyo cleanup falla).
+                    errors.push(format!("scratch group {sgid}: {cause}"));
+                }
             }
         }
         Ok(SweepReport { swept, errors })
@@ -476,22 +572,28 @@ impl<T: ServerApi + 'static> Shared<T> {
     }
 
     /// Limpieza de UN registro (probe vivo u huérfana del barrido). Orden:
-    /// (1) desconectar, (2) canales hijos primero, (3) quitar la membresía
-    /// de cada grupo asignado (best-effort por grupo), (4) `clientdbdelete`
-    /// por cldbid, (5) baja del registro/archivo. IDEMPOTENTE: conexión
-    /// muerta → disconnect `Ok`; canal ya borrado (768) y cldbid ya borrado
-    /// (512) → éxito con nota; cldbid 0 (nunca conectó) → no-op.
+    /// (1) desconectar, (2) canales hijos primero, (3) quitar las
+    /// membresías — las ASIGNADAS Y SEGUIDAS (`assigned_groups`) MÁS los
+    /// grupos REALES del cldbid leídos con la admin
+    /// (`servergroupsbyclientid`, red de seguridad F0 0.7) —, (4)
+    /// `clientdbdelete` por cldbid, (5) baja del registro/archivo.
+    /// IDEMPOTENTE: conexión muerta → disconnect `Ok`; canal ya borrado
+    /// (768) y cldbid ya borrado (512) → éxito con nota; cldbid 0 (nunca
+    /// conectó) → no-op.
     ///
     /// El paso (3) existe porque en el server REAL `clientdbdelete` NO
-    /// arrastra las filas de membresía de grupos (e2e Fase 7, TeaSpeak 1.5.6):
-    /// una membresía sin quitar deja el grupo "no vacío" para
-    /// `servergroupdel` (4867 "the target group isn't empty") SIN miembros
-    /// visibles en `servergroupclientlist` — el cldbid zombi ya no resuelve.
-    /// Se quita EXACTAMENTE lo asignado y seguido (`assigned_groups`) por
-    /// cldbid (G4). BEST-EFFORT por grupo: un fallo (grupo ya borrado,
-    /// guards, server) se anota por log y se CONTINÚA hacia el
-    /// `client_db_delete` — el borrado de la fila NO se bloquea por una
-    /// membresía huérfana.
+    /// arrastra las filas de membresía de grupos (e2e Fase 7 y F0 0.7 del
+    /// spike `phase1-grant`): una membresía sin quitar deja el grupo "no
+    /// vacío" para `servergroupdel` (4867 "the target group isn't empty")
+    /// SIN miembros visibles en `servergroupclientlist` — el cldbid zombi ya
+    /// no resuelve. La lectura de grupos reales cubre además las membresías
+    /// que el ACTOR de un escenario asignó por la API y NADIE siguió (el
+    /// target de 4.3): el registro no basta solo. Se quita por cldbid (G4).
+    /// BEST-EFFORT por grupo: un fallo (grupo ya borrado, guards, server) se
+    /// anota por log y se CONTINÚA hacia el `client_db_delete` — el borrado
+    /// de la fila NO se bloquea por una membresía huérfana. Si la LECTURA de
+    /// grupos reales falla (p. ej. backend sin soporte), se anota y se
+    /// sigue con lo seguido.
     ///
     /// Un fallo REAL (guards, server, archivo) corta con error y deja la
     /// entrada en el registro/archivo para el barrido.
@@ -529,11 +631,34 @@ impl<T: ServerApi + 'static> Shared<T> {
             }
         }
 
-        // 3) Membresías de los grupos ASIGNADOS, ANTES de borrar la fila de
-        //    DB (el server real NO las arrastra — ver doc del método). Sin
-        //    cldbid no hay membresías que quitar (assign_groups lo exige).
-        if record.cldbid != 0 && !record.assigned_groups.is_empty() {
-            for sgid in &record.assigned_groups {
+        // 3) Membresías, ANTES de borrar la fila de DB (el server real NO
+        //    las arrastra — ver doc del método). Lista = grupos ASIGNADOS y
+        //    seguidos + RED DE SEGURIDAD: los grupos REALES del cldbid
+        //    (servergroupsbyclientid) — cubre lo que el actor asignó por la
+        //    API sin seguirlo. Sin cldbid no hay membresías que quitar
+        //    (assign_groups lo exige).
+        if record.cldbid != 0 {
+            let mut sgids = record.assigned_groups.clone();
+            match self.admin.server_groups_by_client(record.cldbid).await {
+                Ok(real) => {
+                    for sgid in real {
+                        if !sgids.contains(&sgid) {
+                            sgids.push(sgid);
+                        }
+                    }
+                }
+                Err(cause) => {
+                    // Best-effort: sin la lectura, el cleanup cubre sólo lo
+                    // seguido (el registro sigue siendo la primera línea).
+                    tracing::warn!(
+                        cldbid = record.cldbid,
+                        cause = %cause,
+                        "lectura de grupos reales del probe falló; la red de seguridad \
+                         del cleanup cubre sólo las membresías seguidas"
+                    );
+                }
+            }
+            for sgid in &sgids {
                 if let Err(cause) = self
                     .admin
                     .set_server_group_member(*sgid, record.cldbid, false)
@@ -780,6 +905,9 @@ mod tests {
         }
         async fn client_db_info(&self, cldbid: u32) -> Result<Option<ClientRef>, ApiError> {
             self.inner.client_db_info(cldbid).await
+        }
+        async fn server_groups_by_client(&self, cldbid: u32) -> Result<Vec<u32>, ApiError> {
+            self.inner.server_groups_by_client(cldbid).await
         }
         async fn permissions(
             &self,
@@ -1143,6 +1271,170 @@ mod tests {
             server.client_db_info(77).await.expect("info").is_none(),
             "la fila de DB se borró igual (best-effort por grupo)"
         );
+    }
+
+    /// RED DE SEGURIDAD (F0 0.7): una membresía que NADIE siguió (el actor
+    /// la asignó por la API y el registro `assigned_groups` no la tiene) se
+    /// quita IGUAL: el cleanup lee los grupos REALES del cldbid con la admin
+    /// (`servergroupsbyclientid`) ANTES del `clientdbdelete`. Tras el
+    /// cleanup el grupo queda VACÍO de verdad (borrable con force=0, sin
+    /// zombis) y el orden membresía→borrado queda grabado por el Recorder.
+    #[tokio::test]
+    async fn cleanup_red_de_seguridad_quita_membresias_no_seguidas() {
+        let dir = TempDir::new("cleanup-real-groups-net");
+        let recorder = Recorder::new();
+        let gid = recorder
+            .inner
+            .create_group(GroupKind::Server, "[mcp-test] probe grp", Some(1))
+            .await
+            .expect("grupo");
+        // Fila de DB del probe SIN el grupo (los tests unitarios siembran
+        // nombres libres; el "actor" lo asigna por la API a continuación).
+        recorder
+            .inner
+            .add_client(client(77, "Bot Edicion (TESTER-8)"));
+        // Asignación por la API (nadie la sigue: assigned_groups queda []).
+        recorder
+            .inner
+            .set_server_group_member(gid, 77, true)
+            .await
+            .expect("siembra de la membresía no seguida");
+        let manager = manager_with(admin_of(recorder.clone()), &dir);
+
+        manager
+            .shared
+            .cleanup_record(&record_with_groups("u1", 77, &[]))
+            .await
+            .expect("cleanup");
+
+        // ORDEN: la membresía (leída de los grupos reales) se quitó ANTES
+        // del borrado de la fila de DB.
+        let events = recorder.events();
+        let member_at = events
+            .iter()
+            .position(|e| e == &format!("member:{gid}:77:false"))
+            .unwrap_or_else(|| panic!("removal no grabado: {events:?}"));
+        let db_at = events
+            .iter()
+            .position(|e| e == "db:77")
+            .unwrap_or_else(|| panic!("borrado de DB no grabado: {events:?}"));
+        assert!(
+            member_at < db_at,
+            "red de seguridad antes del dbdelete: {events:?}"
+        );
+
+        // Estado final: fila fuera Y grupo VACÍO de verdad (sin zombis que
+        // devuelvan el 4867 del server real).
+        assert!(
+            recorder
+                .inner
+                .client_db_info(77)
+                .await
+                .expect("info")
+                .is_none()
+        );
+        recorder
+            .inner
+            .delete_group(GroupKind::Server, gid, false)
+            .await
+            .expect("el grupo quedó VACÍO (la membresía no seguida también se quitó)");
+    }
+
+    // ---- barrido de grupos scratch ----
+
+    /// `sweep_orphans` barre los grupos scratch que quedaron en
+    /// `probes_state.json` (run muerto antes del cleanup del caso): force=1
+    /// y baja del registro. Un sgid YA inexistente (4864) cuenta como
+    /// barrido igual (idempotente); una fila de probe huérfana sigue
+    /// barréndose además de los grupos.
+    #[tokio::test]
+    async fn sweep_orphans_barra_los_grupos_scratch_huerfanos() {
+        let dir = TempDir::new("sweep-scratch");
+        let server = FakeServer::new();
+        let vivo = server
+            .create_group(GroupKind::Server, "[mcp-test] scratch vivo", Some(1))
+            .await
+            .expect("grupo scratch");
+        let fantasma = 4242;
+        let manager = manager_with(admin_of(server.clone()), &dir);
+        manager
+            .track_scratch_group(vivo)
+            .await
+            .expect("track scratch");
+        manager
+            .track_scratch_group(fantasma)
+            .await
+            .expect("track scratch fantasma");
+
+        let report = manager.sweep_orphans().await.expect("sweep");
+        assert_eq!(report.swept, 2, "vivo borrado + fantasma 4864: {report:?}");
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(
+            server
+                .server_groups()
+                .await
+                .expect("grupos")
+                .iter()
+                .all(|g| g.id != vivo),
+            "el grupo scratch fue borrado con force=1"
+        );
+        assert!(
+            manager.shared.book.scratch_groups().is_empty(),
+            "sin scratch registrados tras el barrido"
+        );
+
+        // Idempotente: segunda pasada sin nada que barrer.
+        let report = manager.sweep_orphans().await.expect("sweep 2");
+        assert_eq!(report.swept, 0);
+        assert!(report.errors.is_empty(), "{report:?}");
+    }
+
+    /// Un grupo scratch cuyo borrado falla de verdad (aquí: protegido por
+    /// G2 de la admin de prueba) PERMANECE registrado para la pasada
+    /// siguiente y se reporta en `errors` (mismo contrato que las probes).
+    #[tokio::test]
+    async fn sweep_orphans_mantiene_el_scratch_que_falla() {
+        let dir = TempDir::new("sweep-scratch-fail");
+        let server = FakeServer::new();
+        let manager = manager_with(admin_of(server.clone()), &dir);
+        // El sgid 9 es el protegido de la admin de prueba (G2) y NO existe
+        // como grupo de server del fake… pero el G2 se evalúa ANTES de
+        // tocar el server, así que el fallo es determinista.
+        manager.track_scratch_group(9).await.expect("track");
+
+        let report = manager.sweep_orphans().await.expect("sweep");
+        assert_eq!(report.swept, 0, "{report:?}");
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert!(
+            report.errors[0].contains("scratch group 9"),
+            "nombra el sgid: {}",
+            report.errors[0]
+        );
+        assert_eq!(
+            manager.shared.book.scratch_groups(),
+            vec![9],
+            "el scratch fallido SIGUE registrado para la pasada siguiente"
+        );
+    }
+
+    // ---- concurrencia expuesta (runner de escenarios, 4.3) ----
+
+    /// `concurrency()` refleja `params.concurrency` con su piso de 1: el
+    /// runner lo usa para exigir ≥ 2 en casos con target.
+    #[tokio::test]
+    async fn concurrencia_expuesta_con_piso_1() {
+        let dir = TempDir::new("concurrency-getter");
+        let mut params = ProbeParams::new("teaspeak:9987", "Bot Edicion");
+        params.state_path = dir.path().join("probes_state.json");
+        params.concurrency = 5;
+        let manager = ProbeManager::new(admin_of(FakeServer::new()), params);
+        assert_eq!(manager.concurrency(), 5);
+
+        let mut params = ProbeParams::new("teaspeak:9987", "Bot Edicion");
+        params.state_path = dir.path().join("probes_state.json");
+        params.concurrency = 0;
+        let manager = ProbeManager::new(admin_of(FakeServer::new()), params);
+        assert_eq!(manager.concurrency(), 1, "piso de 1 permit");
     }
 
     // ---- barrido ----

@@ -9,14 +9,24 @@
 //!
 //! * PURO (unit sin conexión): [`evaluate`] (veredictos + expectativas →
 //!   [`ScenarioResult`]), [`action_summary`], [`expected_for`],
-//!   [`matches_expectation`], [`channel_paths`], [`scenario_suffix`],
-//!   [`actions_respect_test_prefix`] (G5 de los nombres del caso),
-//!   [`setup_failure_result`] y el bilingüismo de
+//!   [`matches_expectation`], [`channel_paths`], [`scenario_suffix`] /
+//!   [`target_suffix`] (nicknames actor/target) y [`scratch_group_name`]
+//!   (G5 de antemano), [`actions_respect_test_prefix`] (G5 de los nombres
+//!   del caso), [`action_server_group_ref`] (materia del G4 de acciones,
+//!   Fase 2), [`setup_failure_result`] y el bilingüismo de
 //!   [`ScenarioResult::render_table`] / [`render_table_es`].
 //! * IMPURO: [`run_case`] compone spawn → asignación de grupos (G4) → grupo
 //!   de canal opcional → [`ActionCtx`] (el caller de `run_action` es este
 //!   módulo) → acciones en serie ([`run_action`], 4.2) → [`evaluate`] →
-//!   [`Probe::cleanup`] SIEMPRE.
+//!   limpieza SIEMPRE. Con `target`/`scratch_group` del caso añade, en
+//!   orden: concurrencia ≥ 2 → G4 del target → spawn del TARGET (sufijo
+//!   propio) → sus grupos/canal → grupo scratch (crear + registrar en el
+//!   libro contable) → … y la limpieza recoge actor → target → scratch.
+//!   Los fallos de setup de CUALQUIERA de esos pasos son UNA fila
+//!   `"(setup)"` fallida. Las acciones de rangos/permisos de la FASE 2
+//!   (`AddToServerGroup`, `SetClientPermission`, …) actúan sobre el cldbid
+//!   del target y el sgid del scratch, que viajan al [`ActionCtx`]; sus
+//!   grupos de server se pre-validan con G4 ANTES de spawnear.
 //!
 //! # Contrato con el caller (Fase 5 / tests live)
 //!
@@ -29,11 +39,15 @@
 //!   `Probe::exec` siguen CRUDOS por diseño (doc de 4.2): la validación
 //!   vive en el runner del escenario y en la tool — los únicos dos callers
 //!   de un caso.
-//! * Limpieza garantizada: la probe se limpia SIEMPRE (éxito, fila fallida
-//!   por G4/G5/setup o error). Los canales que una acción `CreateChannel` crea
-//!   se siguen AQUÍ con [`ProbeManager::track_channel`] (este módulo es el
-//!   caller de 4.2 y el tracking es parte de sus deberes documentados) para
-//!   que el cleanup los borre hijos primero.
+//! * Limpieza garantizada: las probes (actor Y target) se limpian SIEMPRE
+//!   (éxito, fila fallida por G4/G5/setup o error), en orden actor →
+//!   target, y el grupo scratch se borra con force=1 al final. Los canales
+//!   que una acción `CreateChannel` crea se siguen AQUÍ con
+//!   [`ProbeManager::track_channel`] (este módulo es el caller de 4.2 y el
+//!   tracking es parte de sus deberes documentados) para que el cleanup
+//!   los borre hijos primero; el scratch se sigue con
+//!   [`ProbeManager::track_scratch_group`] para el barrido si el proceso
+//!   muere antes.
 //! * "Hablar" (plan 4.2) NO se añade como fila de escenario: [`compute_speak`]
 //!   queda disponible para el caller directamente; [`ScenarioAction::RequestTalkPower`]
 //!   SÍ es acción de escenario (veredicto `Computed`, no toca la red).
@@ -62,15 +76,17 @@
 
 use std::collections::HashMap;
 
+use bed_conn::error::TsError;
+
 use crate::api::{ApiError, ServerApi};
 use crate::catalog::{Catalog, CatalogView};
 use crate::guards::{GuardConfig, GuardedApi};
-use crate::model::Channel;
+use crate::model::{Channel, GroupKind};
 use crate::probe::actions::{ActionCtx, ProbeAction, ProbeOutcome, max_group_perm, run_action};
 use crate::probe::manager::{Probe, ProbeManager};
-use crate::resolve::{ChannelRef, resolve_channel};
+use crate::resolve::{ChannelRef, GroupRef, resolve_channel, resolve_group};
 
-use super::ProbeError;
+use super::{ProbeError, check_g4};
 
 /// Máximo de caracteres del SUFIJO de nickname de un caso (el formato D9
 /// `"{prefix} (TESTER-{suffix})"` debe caber en 30 con cualquier prefijo).
@@ -82,7 +98,9 @@ const MAX_SUFFIX_CHARS: usize = 12;
 /// se espera. Serializable: es la entrada de `probe_run` (Fase 5).
 ///
 /// Los grupos y canales citados DEBEN existir: quien llama los crea ANTES
-/// (el escenario no crea entidades, ver la doc del módulo).
+/// (el escenario no crea entidades, ver la doc del módulo). EXCEPCIÓN: el
+/// grupo scratch ([`ScenarioCase::scratch_group`]) lo crea y lo borra el
+/// runner.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScenarioCase {
     /// Nombre del caso (informative; de aquí sale el sufijo del nickname,
@@ -96,11 +114,55 @@ pub struct ScenarioCase {
     /// probe antes de correr (`setclientchannelgroup` por cldbid).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_channel_group: Option<(u32, String)>,
+    /// Segunda probe desechable — el "otro bot" — sobre la que las acciones
+    /// de rangos/permisos actuarán (Fase 2: `grant`/`revoke` de rangos).
+    /// HOY (Fase 1) sólo se PREPARA (spawn con sufijo propio, sus grupos
+    /// G4-checkeados) y se LIMPIA; sin ella el caso corre idéntico a antes.
+    /// El perfil debe permitir `probe_concurrency >= 2` (actor y target
+    /// viven SIMULTÁNEOS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ScenarioTarget>,
+    /// Grupo de server TEMPORAL que el runner crea con la admin al empezar
+    /// el caso y BORRA SIEMPRE al final (`servergroupdel force=1`), para
+    /// probar ediciones de permisos de grupo sin tocar grupos reales. Con
+    /// `copy_from` nace de una copia (la GuardedApi aplica G2 al origen
+    /// protegido — mismo error que vería `group_create`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch_group: Option<ScenarioScratch>,
     /// Acciones que la probe intenta EN SERIE con su conexión propia.
     pub actions: Vec<ScenarioAction>,
     /// Expectativa por acción (misma longitud que `actions`, o una sola que
     /// aplica a todas).
     pub expect: Expect,
+}
+
+/// La probe TARGET de un caso: el "otro bot" desechable que recibe los
+/// cambios de rangos/permisos (Fase 2). Fase 1 sólo lo prepara y limpia.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScenarioTarget {
+    /// sgids que el TARGET recibe ANTES de correr (mismo trato G4 que el
+    /// actor: protegido → fila `(setup)`, jamás se conecta). Default vacío:
+    /// `target: {}` en el JSON es un target "pelado" (sólo existe para
+    /// recibir las acciones de rangos/permisos).
+    #[serde(default)]
+    pub as_server_groups: Vec<u32>,
+    /// Grupo de canal `(cgid, ruta de canal)` opcional que se asigna al
+    /// TARGET antes de correr (igual que el actor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_channel_group: Option<(u32, String)>,
+}
+
+/// Grupo de server scratch del caso: creado por el runner con la admin y
+/// borrado SIEMPRE al final (éxito o fallo), registrado en
+/// `probes_state.json` entre medias (el barrido lo elimina si el proceso
+/// muere).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScenarioScratch {
+    /// Grupo origen a COPIAR (id o nombre exacto) — la copia hereda sus
+    /// permisos (`servergroupcopy`). Un origen PROTEGIDO (Server Admin) se
+    /// rechaza con G2, igual que haría la tool `group_create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_from: Option<String>,
 }
 
 /// Acción de escenario: espejo SERIALIZABLE de [`ProbeAction`] (4.2), con
@@ -138,6 +200,55 @@ pub enum ScenarioAction {
     RequestTalkPower,
     /// Listar archivos del canal (`channelfilelist`).
     ListFiles { path: String },
+    /// Añadir la probe TARGET a un grupo de server (`servergroupaddclient`;
+    /// Fase 2). `group` acepta nombre exacto o id numérico (el runner lo
+    /// resuelve contra el listado de la admin en el ctx); sin `target` →
+    /// `Error{id: 0}` sin red. G4: un grupo PROTEGIDO se rechaza ANTES de
+    /// spawnear (fila `(setup)`); la denegación real (2568) nombra la
+    /// compuerta 202 o el poder 177 (F0: semántica `>=`); re-asignar un
+    /// grupo ya asignado responde 531 (fila Error).
+    AddToServerGroup {
+        /// EN: server group (exact name or numeric id). ES: grupo de
+        /// servidor (nombre exacto o id numérico).
+        group: String,
+    },
+    /// Quitar a la probe TARGET de un grupo de server (`servergroupdelclient`;
+    /// Fase 2). Misma resolución, compuertas y G4 que [`ScenarioAction::AddToServerGroup`].
+    RemoveFromServerGroup {
+        /// EN: server group (exact name or numeric id). ES: grupo de
+        /// servidor (nombre exacto o id numérico).
+        group: String,
+    },
+    /// Ponerle un grupo de CANAL a la probe TARGET en un canal
+    /// (`setclientchannelgroup`; Fase 2). F0: compuerta 185. El `path` se
+    /// resuelve igual que en las acciones de canal (rutas existentes).
+    SetChannelGroup {
+        /// EN: channel group (exact name or numeric id). ES: grupo de canal
+        /// (nombre exacto o id numérico).
+        group: String,
+        /// EN: channel path (must exist). ES: ruta del canal (debe existir).
+        path: String,
+    },
+    /// Escribir UN permiso en la fila de DB de la probe TARGET
+    /// (`clientaddperm`; Fase 2). El nombre se normaliza (U+0332, D6) y NO
+    /// se valida contra el catálogo: un desconocido responde 2562 (es el
+    /// experimento). JAMÁS se envía la mitad grant (bit 0x8000 — F0 0.3).
+    SetClientPermission {
+        /// EN: permission name (permsid). ES: nombre del permiso (permsid).
+        name: String,
+        /// EN: value to write. ES: valor a escribir.
+        value: i64,
+    },
+    /// Escribir UN permiso en el grupo SCRATCH del caso (`servergroupaddperm
+    /// sgid=<scratch>`; Fase 2); sin `scratch_group` → `Error{id: 0}` sin
+    /// red. F0: techo GLOBAL de valor = `i_permission_modify_power` del
+    /// actor (2568/197 al escribir por encima en GRUPOS).
+    SetGroupPermission {
+        /// EN: permission name (permsid). ES: nombre del permiso (permsid).
+        name: String,
+        /// EN: value to write. ES: valor a escribir.
+        value: i64,
+    },
 }
 
 impl From<ScenarioAction> for ProbeAction {
@@ -161,6 +272,19 @@ impl From<ScenarioAction> for ProbeAction {
             ScenarioAction::SendChannelMessage { text } => ProbeAction::SendChannelMessage { text },
             ScenarioAction::RequestTalkPower => ProbeAction::RequestTalkPower,
             ScenarioAction::ListFiles { path } => ProbeAction::ListFiles { path },
+            ScenarioAction::AddToServerGroup { group } => ProbeAction::AddToServerGroup { group },
+            ScenarioAction::RemoveFromServerGroup { group } => {
+                ProbeAction::RemoveFromServerGroup { group }
+            }
+            ScenarioAction::SetChannelGroup { group, path } => {
+                ProbeAction::SetChannelGroup { group, path }
+            }
+            ScenarioAction::SetClientPermission { name, value } => {
+                ProbeAction::SetClientPermission { name, value }
+            }
+            ScenarioAction::SetGroupPermission { name, value } => {
+                ProbeAction::SetGroupPermission { name, value }
+            }
         }
     }
 }
@@ -344,18 +468,31 @@ fn expected_label_es_of(en: &str) -> &'static str {
 
 // ------------------------------------------------------------- runner ----
 
-/// Corre UN caso con una probe NUEVA y devuelve la tabla. El caller creó
-/// antes los grupos/canales que el caso cita; la probe se limpia al final
-/// SIEMPRE (éxito o fallo).
+/// Corre UN caso con una probe NUEVA (y, si el caso lo pide, un TARGET y un
+/// grupo scratch) y devuelve la tabla. El caller creó antes los grupos y
+/// canales que el caso cita; TODO lo que el runner crea se limpia al final
+/// SIEMPRE (éxito o fallo), en orden: actor probe → target probe → grupo
+/// scratch.
 ///
-/// Antes de spawnear valida el G5 de los nombres ([`actions_respect_test_prefix`]
-/// con la config del admin): un caso con un `CreateChannel` sin prefijo en
-/// modo test devuelve UNA fila `"(setup)"` fallida y NUNCA conecta una probe.
+/// Antes de spawnear NADA valida lo puro y lo resoluble offline: el G5 de
+/// los nombres ([`actions_respect_test_prefix`] con la config del admin),
+/// el G4 de los GRUPOS que las acciones de rangos conceden al target —
+/// resueltos contra el listado de la admin (nombres) o parseados (ids
+/// numéricos)— y, si hay target, la concurrencia del perfil (≥ 2: actor y
+/// target viven SIMULTÁNEOS) y el G4 de los grupos del target — un caso
+/// inválido devuelve UNA fila `"(setup)"` fallida y NUNCA conecta una probe.
+///
+/// Orden completo (los fallos de setup = UNA fila `"(setup)"` fallida):
+/// G5 → G4 de los grupos de las acciones → concurrencia → G4 del target →
+/// spawn del TARGET → sus grupos/canal → grupo scratch (crear + registrar)
+/// → spawn del ACTOR → sus grupos/canal → acciones → evaluación → limpieza.
 ///
 /// # Errors
-/// Solo [`ProbeManager::spawn`] falla → `Err` (nada que limpiar). Todo lo
-/// que falla DESPUÉS del spawn queda como fila fallida del
-/// [`ScenarioResult`] (G4 incluido; ver la doc del módulo).
+/// Solo falla el spawn (target o actor) → `Err` ([`ProbeError`]); incluso
+/// entonces se limpia TODO lo ya creado antes de propagar (el contrato
+/// sigue siendo "Err ⇔ nada que limpiar"). Todo lo que falla DESPUÉS de un
+/// spawn queda como fila fallida del [`ScenarioResult`] (G4 incluido; ver
+/// la doc del módulo).
 pub async fn run_case<T: ServerApi + 'static>(
     manager: &ProbeManager<T>,
     api: &GuardedApi<T>,
@@ -372,19 +509,216 @@ pub async fn run_case<T: ServerApi + 'static>(
             &cause,
         ));
     }
-    let probe = manager.spawn(&scenario_suffix(&case.name)).await?;
-    let result = run_spawned(manager, api, case, view, &probe).await;
-    // Limpieza garantizada (éxito o fallo). Un fallo REAL de cleanup deja la
-    // entrada en registro/archivo para sweep_orphans (4.1) y se reporta:
-    // jamás se traga en silencio.
-    if let Err(cause) = probe.cleanup().await {
-        tracing::error!(
-            case = %case.name,
-            cause = %cause,
-            "cleanup del probe del escenario falló; la entrada queda para sweep_orphans"
-        );
+
+    // G4 de los GRUPOS que las ACCIONES de rangos conceden/quitan (Fase 2,
+    // pre-spawn: nada conecta una probe condenada). Los nombres se resuelven
+    // ONLINE contra el listado de la admin (nada que limpiar si la lectura
+    // falla: fila setup fail-closed); un grupo que NO existe no es G4 — eso
+    // sale como fila Error de la acción (el experimento), no como setup.
+    let mut action_group_refs = Vec::new();
+    for action in &case.actions {
+        if let Some(group) = action_server_group_ref(action) {
+            action_group_refs.push(group);
+        }
     }
+    if !action_group_refs.is_empty() {
+        match validate_action_groups(api, &action_group_refs).await {
+            Ok(()) => {}
+            Err(cause) => {
+                return Ok(setup_failure_result(
+                    &case.name,
+                    "validate action groups (G4)",
+                    &cause,
+                ));
+            }
+        }
+    }
+
+    // Concurrencia (pre-spawn): el target exige 2 permits SIMULTÁNEOS.
+    if case.target.is_some() && manager.concurrency() < 2 {
+        return Ok(setup_failure_result(
+            &case.name,
+            "probe concurrency",
+            CONCURRENCY_CAUSE,
+        ));
+    }
+
+    // G4 de los grupos del TARGET (pre-spawn: jamás se conecta una probe
+    // condenada; la asignación real re-verifica igual que en el actor).
+    if let Some(target) = &case.target
+        && let Err(cause) = check_g4(api.config(), &target.as_server_groups)
+    {
+        return Ok(setup_failure_result(
+            &case.name,
+            "assign target groups",
+            &cause.to_string(),
+        ));
+    }
+
+    // Spawn del TARGET antes del actor (sufijo garantizado distinto —
+    // [`target_suffix`]). Fallo aquí = Err: aún no hay nada que limpiar.
+    let target = match &case.target {
+        Some(_) => Some(manager.spawn(&target_suffix(&case.name)).await?),
+        None => None,
+    };
+
+    // Grupos/canal del target (mismo patrón que el actor; G4 ya pasó la
+    // pre-verificación). Fallo → fila setup; la limpieza de abajo recoge al
+    // target.
+    if let (Some(cfg), Some(t)) = (case.target.as_ref(), target.as_ref())
+        && let Err((stage, cause)) =
+            assign_probe_groups(api, t, &cfg.as_server_groups, cfg.as_channel_group.as_ref()).await
+    {
+        let result = setup_failure_result(&case.name, stage, &cause);
+        cleanup_tail(manager, api, None, target.as_ref(), None).await;
+        return Ok(result);
+    }
+
+    // Grupo scratch: crear con la admin (G5/G2 de la GuardedApi — el error
+    // es el MISMO que vería `group_create`) y REGISTRARLO inmediatamente
+    // para el cleanup/barrido. Fallo → fila setup (nada del actor que
+    // limpiar; el target sí, si existía).
+    let scratch = match &case.scratch_group {
+        Some(cfg) => match create_scratch_group(api, &case.name, cfg).await {
+            Ok(sgid) => {
+                if let Err(cause) = manager.track_scratch_group(sgid).await {
+                    tracing::error!(
+                        sgid,
+                        %cause,
+                        "grupo scratch quedó SIN seguir: el cleanup del caso no lo \
+                         borrará y el barrido tampoco lo conoce"
+                    );
+                }
+                Some(sgid)
+            }
+            Err(cause) => {
+                let result = setup_failure_result(&case.name, "create scratch group", &cause);
+                cleanup_tail(manager, api, None, target.as_ref(), None).await;
+                return Ok(result);
+            }
+        },
+        None => None,
+    };
+
+    // Spawn del ACTOR (como hoy). Fallo real → limpiar TODO lo ya creado
+    // (target + scratch) y propagar el Err: jamás queda nada sin limpiar.
+    let probe = match manager.spawn(&scenario_suffix(&case.name)).await {
+        Ok(probe) => probe,
+        Err(cause) => {
+            cleanup_tail(manager, api, None, target.as_ref(), scratch).await;
+            return Err(cause);
+        }
+    };
+
+    // Setup del actor + acciones EN SERIE + evaluación (run_spawned, 4.3).
+    // El cldbid del TARGET y el sgid del scratch viajan al ctx: son los ids
+    // sobre los que actúan las acciones de rangos/permisos (Fase 2).
+    let result = run_spawned(
+        manager,
+        api,
+        case,
+        view,
+        &probe,
+        target.as_ref().map(|t| t.cldbid),
+        scratch,
+    )
+    .await;
+
+    // Limpieza garantizada (éxito o fallo a cualquier paso), EN ORDEN:
+    // actor probe → target probe → grupo scratch. Un fallo REAL de cleanup
+    // deja la entrada en registro/archivo para sweep_orphans (4.1) y se
+    // reporta: jamás se traga en silencio.
+    cleanup_tail(manager, api, Some(&probe), target.as_ref(), scratch).await;
     Ok(result)
+}
+
+/// Causa bilingüe de la fila setup por concurrencia insuficiente con target.
+const CONCURRENCY_CAUSE: &str = "EN: profile probe_concurrency must be >= 2 for cases with a \
+     target (the actor and the target probe run at the same time) / Spanish: probe_concurrency \
+     del perfil debe ser >= 2 para casos con target (el actor y el target corren a la vez)";
+
+/// Limpieza SIEMPRE del caso, EN ORDEN: actor probe → target probe → grupo
+/// scratch (`servergroupdel force=1`). Jamás propaga error: cada fallo real
+/// se reporta por `tracing::error!` y queda registrado para `sweep_orphans`
+/// (probes y scratch — el sgid NO se da de baja si el borrado falló).
+async fn cleanup_tail<T: ServerApi + 'static>(
+    manager: &ProbeManager<T>,
+    api: &GuardedApi<T>,
+    actor: Option<&Probe>,
+    target: Option<&Probe>,
+    scratch: Option<u32>,
+) {
+    let probes = [("actor", actor), ("target", target)];
+    for (role, probe) in probes
+        .into_iter()
+        .filter_map(|(role, probe)| probe.map(|probe| (role, probe)))
+    {
+        if let Err(cause) = probe.cleanup().await {
+            tracing::error!(
+                role,
+                uid = %probe.uid,
+                nickname = %probe.nickname,
+                cause = %cause,
+                "cleanup del probe del escenario falló; la entrada queda para \
+                 sweep_orphans"
+            );
+        }
+    }
+    if let Some(sgid) = scratch {
+        // force=1: el scratch se borra AUNQUE el caso haya dejado a alguien
+        // dentro (las membresías mueren con el grupo — patrón `group_delete`).
+        match api.delete_group(GroupKind::Server, sgid, true).await {
+            Ok(()) | Err(ApiError::Server(TsError::Command { id: 4864, .. })) => {
+                if let Err(cause) = manager.untrack_scratch_group(sgid).await {
+                    tracing::error!(
+                        sgid,
+                        %cause,
+                        "borrado del scratch ok pero la baja del registro falló; el \
+                         barrido lo repasará (4864 = ya no existía)"
+                    );
+                }
+            }
+            Err(cause) => {
+                tracing::error!(
+                    sgid,
+                    cause = %cause,
+                    "borrado del grupo scratch falló; el sgid queda registrado para \
+                     sweep_orphans"
+                );
+            }
+        }
+    }
+}
+
+/// Crea el grupo scratch del caso con la admin — el MISMO camino que
+/// `group_create` (5.3): con `copy_from` resuelve el origen (id o nombre)
+/// y copia (`servergroupcopy`; la GuardedApi aplica G2 al origen protegido
+/// y G5 al nombre nuevo), sin él `servergroupadd`. El nombre lo genera
+/// [`scratch_group_name`] (conforme a G5 de antemano).
+///
+/// # Errors
+/// Causa para la fila `(setup)` (resolución del origen incluida).
+async fn create_scratch_group<T: ServerApi + 'static>(
+    api: &GuardedApi<T>,
+    case_name: &str,
+    scratch: &ScenarioScratch,
+) -> Result<u32, String> {
+    let name = scratch_group_name(api.config(), case_name);
+    match &scratch.copy_from {
+        Some(reference) => {
+            let src = GroupRef::parse(reference).map_err(|cause| cause.to_string())?;
+            let sgid = resolve_group(api, GroupKind::Server, &src)
+                .await
+                .map_err(|cause| cause.to_string())?;
+            api.copy_group(GroupKind::Server, sgid, &name, None)
+                .await
+                .map_err(|cause| cause.to_string())
+        }
+        None => api
+            .create_group(GroupKind::Server, &name, None)
+            .await
+            .map_err(|cause| cause.to_string()),
+    }
 }
 
 /// Corre VARIOS casos EN SERIE (una probe nueva por caso, cada una con
@@ -407,25 +741,20 @@ pub async fn run_scenario<T: ServerApi + 'static>(
     results
 }
 
-/// Cuerpo de [`run_case`] con la probe YA en pie (todo lo que falla aquí
-/// queda en el [`ScenarioResult`]; run_case limpia al salir).
-async fn run_spawned<T: ServerApi + 'static>(
-    manager: &ProbeManager<T>,
+/// Asigna a UNA probe (actor o target) sus grupos de server (G4 dentro de
+/// [`Probe::assign_groups`]) y su grupo de canal opcional (ruta → cid con
+/// la admin, `setclientchannelgroup` por cldbid). Patrón compartido del
+/// setup; `Err` = `(etapa para la fila setup, causa)`.
+async fn assign_probe_groups<T: ServerApi + 'static>(
     api: &GuardedApi<T>,
-    case: &ScenarioCase,
-    view: &CatalogView,
     probe: &Probe,
-) -> ScenarioResult {
-    // 1) Grupos de server (G4 dentro: un protegido → ProbeError::Guard4 con
-    //    mensaje explicativo → UNA fila fallida, NO un Err; el probe se
-    //    limpia igual en run_case).
-    if let Err(cause) = probe.assign_groups(&case.as_server_groups).await {
-        return setup_failure_result(&case.name, "assign server groups", &cause.to_string());
+    as_server_groups: &[u32],
+    as_channel_group: Option<&(u32, String)>,
+) -> Result<(), (&'static str, String)> {
+    if let Err(cause) = probe.assign_groups(as_server_groups).await {
+        return Err(("assign server groups", cause.to_string()));
     }
-
-    // 2) Grupo de canal opcional: ruta → cid con la admin, luego
-    //    `setclientchannelgroup cgid= cid= cldbid=` (por cldbid, G4).
-    if let Some((cgid, path)) = &case.as_channel_group {
+    if let Some((cgid, path)) = as_channel_group {
         let assigned = match resolve_channel(api, &ChannelRef::Path(path.clone())).await {
             Ok(cid) => {
                 api.set_channel_group_of_client(*cgid, cid, probe.cldbid)
@@ -436,19 +765,49 @@ async fn run_spawned<T: ServerApi + 'static>(
             ))),
         };
         if let Err(cause) = assigned {
-            return setup_failure_result(&case.name, "assign channel group", &cause.to_string());
+            return Err(("assign channel group", cause.to_string()));
         }
     }
+    Ok(())
+}
 
-    // 3) ActionCtx (el caller de run_action eres TÚ: ids resueltos aquí).
-    let ctx = match build_ctx(manager, api, probe).await {
+/// Cuerpo de [`run_case`] con la probe ACTOR ya en pie (todo lo que falla
+/// aquí queda en el [`ScenarioResult`]; run_case limpia al salir — también
+/// al target y al scratch). El TARGET ya está spawnado con sus grupos: las
+/// acciones de rangos/permisos (Fase 2) actúan sobre SU cldbid y sobre el
+/// sgid del scratch, que llegan aquí para el [`ActionCtx`].
+async fn run_spawned<T: ServerApi + 'static>(
+    manager: &ProbeManager<T>,
+    api: &GuardedApi<T>,
+    case: &ScenarioCase,
+    view: &CatalogView,
+    probe: &Probe,
+    target_cldbid: Option<u32>,
+    scratch_sgid: Option<u32>,
+) -> ScenarioResult {
+    // 1) Grupos de server (G4 dentro: un protegido → ProbeError::Guard4 con
+    //    mensaje explicativo → UNA fila fallida, NO un Err; el probe se
+    //    limpia igual en run_case) + grupo de canal opcional.
+    if let Err((stage, cause)) = assign_probe_groups(
+        api,
+        probe,
+        &case.as_server_groups,
+        case.as_channel_group.as_ref(),
+    )
+    .await
+    {
+        return setup_failure_result(&case.name, stage, &cause);
+    }
+
+    // 2) ActionCtx (el caller de run_action eres TÚ: ids resueltos aquí).
+    let ctx = match build_ctx(manager, api, probe, target_cldbid, scratch_sgid).await {
         Ok(ctx) => ctx,
         Err(cause) => {
             return setup_failure_result(&case.name, "build action context", &cause.to_string());
         }
     };
 
-    // 4) Acciones EN SERIE (la conexión del probe es serie, D8). run_action
+    // 3) Acciones EN SERIE (la conexión del probe es serie, D8). run_action
     //    NUNCA falla: el Error del server es el veredicto. Un canal creado
     //    se sigue para el cleanup (deber documentado del caller de 4.2).
     let mut outcomes = Vec::with_capacity(case.actions.len());
@@ -468,7 +827,7 @@ async fn run_spawned<T: ServerApi + 'static>(
         outcomes.push(Some(outcome));
     }
 
-    // 5) Evaluación PURA: veredictos + expectativas → tabla.
+    // 4) Evaluación PURA: veredictos + expectativas → tabla.
     evaluate(case, &outcomes, view)
 }
 
@@ -487,13 +846,21 @@ async fn run_spawned<T: ServerApi + 'static>(
 ///   los veredictos `Computed`.
 /// * `probe_perm_values` (máximo entre SUS grupos, [`max_group_perm`]) para
 ///   el `Computed` de `RequestTalkPower`.
+/// * `target_cldbid` + `scratch_sgid` (Fase 2): cldbid de la probe target y
+///   sgid del grupo scratch, creados por [`run_case`].
+/// * `group_ids`/`channel_group_ids` (Fase 2): listados de la admin
+///   (`server_groups()`/`channel_groups()`) por nombre normalizado (D6) —
+///   las acciones de rangos resuelven `group` (nombre o id) contra ellos.
 ///
 /// # Errors
-/// [`ApiError`] de las lecturas OBLIGATORIAS (`permission_list`, `channels`).
+/// [`ApiError`] de las lecturas OBLIGATORIAS (`permission_list`, `channels`,
+/// `server_groups`, `channel_groups`).
 async fn build_ctx<T: ServerApi + 'static>(
     manager: &ProbeManager<T>,
     api: &GuardedApi<T>,
     probe: &Probe,
+    target_cldbid: Option<u32>,
+    scratch_sgid: Option<u32>,
 ) -> Result<ActionCtx, ApiError> {
     let mut perm_names = HashMap::new();
     for p in api.permission_list().await? {
@@ -501,6 +868,17 @@ async fn build_ctx<T: ServerApi + 'static>(
     }
     let channels = api.channels().await?;
     let channel_ids = channel_paths(&channels);
+
+    // Listados de grupos por nombre normalizado (Fase 2): materia de la
+    // resolución de `group` (nombre exacto primero, fallback id numérico).
+    let mut group_ids = HashMap::new();
+    for g in api.server_groups().await? {
+        group_ids.insert(Catalog::normalize(&g.name), g.id);
+    }
+    let mut channel_group_ids = HashMap::new();
+    for g in api.channel_groups().await? {
+        channel_group_ids.insert(Catalog::normalize(&g.name), g.id);
+    }
 
     let own_clid = manager
         .live_probes()
@@ -537,17 +915,19 @@ async fn build_ctx<T: ServerApi + 'static>(
         own_channel,
         own_clid,
         probe_perm_values,
+        target_cldbid,
+        group_ids,
+        channel_group_ids,
+        scratch_sgid,
     })
 }
 
 // ------------------------------------------------- partes puras (unit) ----
 
-/// Sufijo de nickname para un caso: `scn-<nombre saneado>` — solo
-/// alfanuméricos ASCII y '-', sin `-` sobrantes en los bordes, recortado a
-/// [`MAX_SUFFIX_CHARS`] caracteres (todo ASCII: el corte no parte UTF-8).
-/// Vacío tras sanear → `scn-case`.
-#[must_use]
-pub fn scenario_suffix(name: &str) -> String {
+/// Base común de los sufijos de nickname: `scn-<nombre saneado>` — solo
+/// alfanuméricos ASCII y '-', sin `-` sobrantes en los bordes. Vacío tras
+/// sanear → `scn-case`.
+fn suffix_base(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -556,9 +936,42 @@ pub fn scenario_suffix(name: &str) -> String {
     if trimmed.is_empty() {
         return "scn-case".to_owned();
     }
-    let mut suffix = format!("scn-{trimmed}");
+    format!("scn-{trimmed}")
+}
+
+/// Sufijo de nickname para la probe ACTOR de un caso: la base saneada
+/// recortada a [`MAX_SUFFIX_CHARS`] caracteres (todo ASCII: el corte no
+/// parte UTF-8).
+#[must_use]
+pub fn scenario_suffix(name: &str) -> String {
+    let mut suffix = suffix_base(name);
     suffix.truncate(MAX_SUFFIX_CHARS);
     suffix
+}
+
+/// Sufijo de nickname para la probe TARGET de un caso: `'t'` + la base
+/// recortada a [`MAX_SUFFIX_CHARS`] − 1. Los sufijos del actor SIEMPRE
+/// empiezan por `scn-` y el del target por `t`: NUNCA coinciden aunque el
+/// recorte iguale el resto (dos probes con el mismo nickname son
+/// indistinguibles en los diagnósticos del server).
+#[must_use]
+pub fn target_suffix(name: &str) -> String {
+    let mut suffix = String::from("t");
+    suffix.extend(suffix_base(name).chars().take(MAX_SUFFIX_CHARS - 1));
+    suffix
+}
+
+/// Nombre del grupo SCRATCH de un caso, conforme a G5 de antemano: con el
+/// prefijo de test en modo test (`"{prefix} TESTER-{sufijo del target}"`) y
+/// distinguishable fuera de él (`"TESTER-{sufijo} scratch"`).
+#[must_use]
+pub fn scratch_group_name(config: &GuardConfig, case_name: &str) -> String {
+    let suffix = target_suffix(case_name);
+    if config.test_mode {
+        format!("{} TESTER-{suffix}", config.test_prefix)
+    } else {
+        format!("TESTER-{suffix} scratch")
+    }
 }
 
 /// G5 (PURO, para [`run_case`] y la tool `probe_run` de Fase 5.6): en modo
@@ -593,6 +1006,62 @@ pub fn actions_respect_test_prefix(
         }
     }
     Ok(())
+}
+
+/// Referencia de grupo de SERVER citada por una acción de rangos (Fase 2):
+/// `AddToServerGroup`/`RemoveFromServerGroup`. Los grupos de CANAL
+/// (`SetChannelGroup`) NO participan del G4: `GuardConfig` sólo protege
+/// grupos de server, y un cgid que coincidiera numéricamente con un sgid
+/// protegido sería un falso positivo (su resolución vive en el ctx del
+/// runner, `channel_group_ids`).
+#[must_use]
+pub fn action_server_group_ref(action: &ScenarioAction) -> Option<&str> {
+    match action {
+        ScenarioAction::AddToServerGroup { group }
+        | ScenarioAction::RemoveFromServerGroup { group } => Some(group.as_str()),
+        _ => None,
+    }
+}
+
+/// G4 de los grupos citados por las acciones de rangos (pre-spawn de
+/// [`run_case`]): resuelve cada referencia (nombre contra el listado de la
+/// admin, o id numérico) y rechaza si ALGUNA resuelta es un grupo protegido.
+/// Una referencia que NO resuelve NO es G4 (el grupo no existe: será una
+/// fila `Error` de la acción, el experimento). `Err` = causa bilingüe para
+/// la fila `(setup)` "validate action groups (G4)".
+async fn validate_action_groups<T: ServerApi + 'static>(
+    api: &GuardedApi<T>,
+    refs: &[&str],
+) -> Result<(), String> {
+    let groups = api.server_groups().await.map_err(|cause| {
+        format!(
+            "could not list server groups to check G4 for action group references: {cause} / \
+             Spanish: no se pudo listar los grupos de servidor para verificar el G4 de los \
+             grupos citados por las acciones"
+        )
+    })?;
+    let by_name: HashMap<String, u32> = groups
+        .iter()
+        .map(|g| (Catalog::normalize(&g.name), g.id))
+        .collect();
+    let mut resolved = Vec::with_capacity(refs.len());
+    for reference in refs {
+        let key = Catalog::normalize(reference);
+        if let Some(sgid) = by_name
+            .get(&key)
+            .copied()
+            .or_else(|| reference.trim().parse().ok())
+        {
+            resolved.push(sgid);
+        }
+    }
+    check_g4(api.config(), &resolved).map_err(|cause| {
+        format!(
+            "{cause} / Spanish: una acción de rangos concedería un grupo de servidor \
+             PROTEGIDO a la probe target (G4: los probes jamás reciben grupos protegidos, \
+             ni por asignación ni por acciones)"
+        )
+    })
 }
 
 /// Ruta completa (`Padre/Hijo`, nombres normalizados — D6) → cid, caminando
@@ -674,6 +1143,19 @@ fn action_summary(action: &ScenarioAction) -> String {
         ScenarioAction::SendChannelMessage { text } => format!("SendChannelMessage '{text}'"),
         ScenarioAction::RequestTalkPower => "RequestTalkPower (computed)".to_owned(),
         ScenarioAction::ListFiles { path } => format!("ListFiles '{path}'"),
+        ScenarioAction::AddToServerGroup { group } => format!("AddToServerGroup '{group}'"),
+        ScenarioAction::RemoveFromServerGroup { group } => {
+            format!("RemoveFromServerGroup '{group}'")
+        }
+        ScenarioAction::SetChannelGroup { group, path } => {
+            format!("SetChannelGroup '{group}' on '{path}'")
+        }
+        ScenarioAction::SetClientPermission { name, value } => {
+            format!("SetClientPermission {name}={value}")
+        }
+        ScenarioAction::SetGroupPermission { name, value } => {
+            format!("SetGroupPermission {name}={value} (scratch)")
+        }
     }
 }
 
@@ -791,7 +1273,9 @@ mod tests {
     use super::*;
     use crate::fake::FakeServer;
     use crate::probe::ProbeParams;
+    use crate::probe::manager::BoxFut;
     use crate::probe::state::test_util::TempDir;
+    use bed_conn::connection::BedConnection;
     use std::sync::Arc;
 
     // ---- Helpers ----
@@ -845,6 +1329,8 @@ mod tests {
             name: "vip".to_owned(),
             as_server_groups: vec![12],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![join("restricted"), create("[mcp-test] x")],
             expect,
         }
@@ -981,6 +1467,13 @@ mod tests {
             name: "vip".to_owned(),
             as_server_groups: vec![12, 15],
             as_channel_group: Some((6, "[mcp-test] scn-restricted".to_owned())),
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![16],
+                as_channel_group: Some((7, "[mcp-test] scn-restricted".to_owned())),
+            }),
+            scratch_group: Some(ScenarioScratch {
+                copy_from: Some("12".to_owned()),
+            }),
             actions: vec![
                 join("restricted"),
                 ScenarioAction::JoinChannel {
@@ -1022,9 +1515,28 @@ mod tests {
         assert_eq!(v["name"], "vip");
         assert_eq!(v["as_server_groups"][0], 12);
         assert_eq!(v["as_channel_group"][0], 6);
+        assert_eq!(v["target"]["as_server_groups"][0], 16, "target serializa");
+        assert_eq!(v["scratch_group"]["copy_from"], "12", "scratch serializa");
         assert_eq!(v["expect"][1], "allowed", "ExpectedOutcome es lowercase");
         let back: ScenarioCase = serde_json::from_value(v).expect("deserialize");
         assert_eq!(back, case);
+
+        // Retrocompatible: un caso SIN target/scratch (JSON de antes de la
+        // Fase 1) deserializa con None/None y vuelve SIN esas secciones.
+        let viejo = serde_json::json!({
+            "name": "old",
+            "as_server_groups": [],
+            "actions": ["RequestTalkPower"],
+            "expect": "any",
+        });
+        let back: ScenarioCase = serde_json::from_value(viejo).expect("esquema viejo");
+        assert_eq!(back.target, None);
+        assert_eq!(back.scratch_group, None);
+        let v = serde_json::to_value(&back).expect("serialize");
+        assert!(
+            v.get("target").is_none() && v.get("scratch_group").is_none(),
+            "None se omite del JSON (skip_serializing_if): {v}"
+        );
 
         // Expect::All serializa como un string plano (untagged).
         let all = case_with(Expect::All(ExpectedOutcome::Denied));
@@ -1201,6 +1713,8 @@ mod tests {
             name: "g5".to_owned(),
             as_server_groups: vec![12],
             as_channel_group: None,
+            target: None,
+            scratch_group: None,
             actions: vec![join("restricted"), create("plain")],
             expect: Expect::All(ExpectedOutcome::Any),
         };
@@ -1216,6 +1730,260 @@ mod tests {
             result.rows[0].actual
         );
         // Sin probe registrada: nada se conectó.
+        assert!(manager.live_probes().is_empty());
+    }
+
+    // ---- target + scratch group (Fase 1): pre-vuelos y caminos offline ----
+
+    /// Fábrica que falla AL INSTANTE (sin red ni reintentos): ejercita
+    /// offline los caminos del runner que necesitan un spawn fallido rápido.
+    struct FailingFactory;
+
+    impl crate::probe::manager::ProbeConnFactory for FailingFactory {
+        fn connect(&self, _nickname: &str) -> BoxFut<'_, Result<BedConnection, String>> {
+            Box::pin(async { Err("factory de test: sin conexiones".to_owned()) })
+        }
+    }
+
+    /// Gestor offline (fábrica que falla al instante) con la concurrencia
+    /// pedida.
+    fn manager_failing<T: ServerApi + 'static>(
+        admin: Arc<GuardedApi<T>>,
+        dir: &TempDir,
+        concurrency: u32,
+    ) -> ProbeManager<T> {
+        let mut params = ProbeParams::new("teaspeak:9987", "Bot Edicion");
+        params.state_path = dir.path().join("probes_state.json");
+        params.concurrency = concurrency;
+        ProbeManager::with_factory(admin, params, Arc::new(FailingFactory))
+    }
+
+    fn case_with_target(name: &str, target_groups: Vec<u32>) -> ScenarioCase {
+        ScenarioCase {
+            name: name.to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: target_groups,
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![],
+            expect: Expect::All(ExpectedOutcome::Any),
+        }
+    }
+
+    /// Concurrencia < 2 con target → UNA fila `(setup)` fallida ANTES de
+    /// spawnear NADA (actor y target viven simultáneos: piden 2 permits).
+    #[tokio::test]
+    async fn concurrencia_menor_que_2_con_target_es_una_fila_setup() {
+        let dir = TempDir::new("scenario-concurrency");
+        let admin = Arc::new(GuardedApi::new(
+            FakeServer::new(),
+            GuardConfig {
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 1);
+
+        let case = case_with_target("dual", vec![]);
+        let result = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect("el fallo de setup es una fila, NO un Err");
+        assert!(!result.pass);
+        assert_eq!(result.rows.len(), 1, "UNA fila: {result:?}");
+        assert_eq!(result.rows[0].action, "(setup)");
+        assert!(
+            result.rows[0].actual.contains("probe_concurrency")
+                && result.rows[0].actual.contains(">= 2")
+                && result.rows[0].actual.contains("debe ser >= 2"),
+            "bilingüe claro: {}",
+            result.rows[0].actual
+        );
+        assert!(manager.live_probes().is_empty(), "nada se conectó");
+        assert!(
+            crate::probe::state::load_state(&dir.path().join("probes_state.json"))
+                .expect("load")
+                .is_empty(),
+            "nada registrado"
+        );
+    }
+
+    /// G4 en los grupos del TARGET → UNA fila `(setup)` fallida ANTES de
+    /// conectar la probe condenada (misma regla que el actor).
+    #[tokio::test]
+    async fn g4_en_los_grupos_del_target_es_una_fila_setup() {
+        let dir = TempDir::new("scenario-g4-target");
+        let admin = Arc::new(GuardedApi::new(
+            FakeServer::new(),
+            GuardConfig {
+                protected_server_groups: vec![9],
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 4);
+
+        let case = case_with_target("sa-target", vec![9]);
+        let result = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect("el fallo de setup es una fila, NO un Err");
+        assert!(!result.pass);
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0].action, "(setup)");
+        assert!(
+            result.rows[0].actual.contains("G4") && result.rows[0].actual.contains('9'),
+            "nombra la regla y el sgid: {}",
+            result.rows[0].actual
+        );
+        assert!(manager.live_probes().is_empty(), "nada se conectó");
+        assert!(
+            crate::probe::state::load_state(&dir.path().join("probes_state.json"))
+                .expect("load")
+                .is_empty()
+        );
+    }
+
+    /// G2 en `copy_from` protegido (Server Admin) → UNA fila `(setup)`
+    /// fallida que cita la regla y el sgid, y NINGÚN grupo creado (el mismo
+    /// error que vería la tool `group_create`).
+    #[tokio::test]
+    async fn g2_en_copy_from_protegido_es_una_fila_setup() {
+        let dir = TempDir::new("scenario-g2-scratch");
+        let server = FakeServer::new();
+        let admin = Arc::new(GuardedApi::new(
+            server.clone(),
+            GuardConfig {
+                protected_server_groups: vec![9],
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 4);
+
+        let case = ScenarioCase {
+            name: "clone-sa".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: None,
+            scratch_group: Some(ScenarioScratch {
+                copy_from: Some("9".to_owned()),
+            }),
+            actions: vec![],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let result = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect("el fallo de setup es una fila, NO un Err");
+        assert!(!result.pass);
+        assert_eq!(result.rows.len(), 1);
+        assert_eq!(result.rows[0].action, "(setup)");
+        assert!(
+            result.rows[0].actual.contains("G2") && result.rows[0].actual.contains('9'),
+            "cita G2 y el sgid: {}",
+            result.rows[0].actual
+        );
+        // NINGÚN grupo scratch creado (el fake sigue con sus 10 de always).
+        assert_eq!(
+            server.server_groups().await.expect("grupos").len(),
+            FakeServer::new()
+                .server_groups()
+                .await
+                .expect("grupos")
+                .len(),
+        );
+        assert!(manager.tracked_scratch_groups().is_empty());
+    }
+
+    /// Scratch creado y borrado TAMBIÉN en el camino de error: con la
+    /// fábrica que falla al instante, el caso con scratch llega al spawn del
+    /// actor (el scratch SE creó — si no, habría fila setup), falla ahí y la
+    /// limpieza borra el grupo y lo da de baja. `Err` ⇔ nada sin limpiar.
+    #[tokio::test]
+    async fn scratch_se_crea_y_se_borra_incluso_cuando_el_spawn_falla() {
+        let dir = TempDir::new("scenario-scratch-cleanup");
+        let server = FakeServer::new();
+        let admin = Arc::new(GuardedApi::new(
+            server.clone(),
+            GuardConfig {
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 4);
+
+        let case = ScenarioCase {
+            name: "scratchy".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: None,
+            scratch_group: Some(ScenarioScratch { copy_from: None }),
+            actions: vec![],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let cause = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect_err("el spawn del actor falla (fábrica offline)");
+        assert!(
+            matches!(cause, ProbeError::Connect(_)),
+            "fallo REAL de spawn (no de setup): {cause:?}"
+        );
+
+        // El scratch SE creó (llegamos al spawn del actor) y la limpieza lo
+        // borró: no queda el grupo ni el registro.
+        let name = scratch_group_name(admin.config(), "scratchy");
+        assert!(
+            server
+                .server_groups()
+                .await
+                .expect("grupos")
+                .iter()
+                .all(|g| g.name != name),
+            "el scratch '{name}' fue borrado por el cleanup"
+        );
+        assert!(manager.tracked_scratch_groups().is_empty());
+        assert!(manager.live_probes().is_empty());
+        assert!(
+            crate::probe::state::load_state(&dir.path().join("probes_state.json"))
+                .expect("load")
+                .is_empty()
+        );
+    }
+
+    /// El spawn del TARGET que falla es un `Err` REAL (run_scenario lo
+    /// convierte en su fila "(setup)"), sin fila intermedia y sin nada
+    /// creado (todavía no había scratch ni actor).
+    #[tokio::test]
+    async fn spawn_del_target_que_falla_no_deja_nada() {
+        let dir = TempDir::new("scenario-target-spawn-fail");
+        let server = FakeServer::new();
+        let admin = Arc::new(GuardedApi::new(
+            server.clone(),
+            GuardConfig {
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 4);
+
+        let mut case = case_with_target("t-fail", vec![]);
+        case.scratch_group = Some(ScenarioScratch { copy_from: None });
+        let cause = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect_err("el spawn del TARGET falla primero");
+        assert!(matches!(cause, ProbeError::Connect(_)), "{cause:?}");
+        // Nada creado: el scratch va DESPUÉS del spawn del target.
+        assert!(
+            server
+                .server_groups()
+                .await
+                .expect("grupos")
+                .iter()
+                .all(|g| !g.name.contains("TESTER-")),
+            "sin grupos scratch"
+        );
+        assert!(manager.tracked_scratch_groups().is_empty());
         assert!(manager.live_probes().is_empty());
     }
 
@@ -1235,6 +2003,73 @@ mod tests {
         let long = scenario_suffix("un-nombre-muy-largo");
         assert_eq!(long.chars().count(), 12, "got: {long}");
         assert!(long.starts_with("scn-"), "got: {long}");
+    }
+
+    /// Sufijo del TARGET: SIEMPRE distinto del del actor — empieza por `t`
+    /// mientras el del actor empieza por `scn-` — aunque el recorte de
+    /// MAX_SUFFIX_CHARS iguale el resto (dos probes con el mismo nickname
+    /// serían indistinguibles en el server).
+    #[test]
+    fn sufijo_del_target_nunca_coincide_con_el_del_actor() {
+        assert_eq!(target_suffix("vip"), "tscn-vip");
+        assert_eq!(target_suffix(""), "tscn-case");
+        // Nombre largo: ambos recortados, pero distinto prefijo inicial.
+        let long = "abcdefgtzzzzzzzz";
+        assert_ne!(
+            target_suffix(long),
+            scenario_suffix(long),
+            "el recorte no debe igualarlos: {} vs {}",
+            target_suffix(long),
+            scenario_suffix(long)
+        );
+        assert!(target_suffix(long).starts_with('t'));
+        assert!(scenario_suffix(long).starts_with("scn-"));
+        assert_eq!(target_suffix(long).chars().count(), MAX_SUFFIX_CHARS);
+    }
+
+    /// Nombre del grupo scratch: prefijo de test en modo test (G5 se cumple
+    /// de antemano) y sufijo distinguishable fuera de él.
+    #[test]
+    fn nombre_del_scratch_respeta_el_modo_test() {
+        let on = GuardConfig {
+            test_mode: true,
+            ..GuardConfig::default()
+        };
+        assert_eq!(
+            scratch_group_name(&on, "vip"),
+            "[mcp-test] TESTER-tscn-vip",
+            "con prefijo en modo test"
+        );
+        let off = GuardConfig::default();
+        assert_eq!(
+            scratch_group_name(&off, "vip"),
+            "TESTER-tscn-vip scratch",
+            "distinguishable fuera de test"
+        );
+    }
+
+    /// La fila `(setup)` nueva (concurrencia con target) renderiza EN y ES
+    /// sin romper la tabla bilingüe.
+    #[test]
+    fn fila_setup_de_concurrencia_renderiza_en_es() {
+        let case = ScenarioCase {
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![],
+                as_channel_group: None,
+            }),
+            ..case_with(Expect::All(ExpectedOutcome::Any))
+        };
+        let result = setup_failure_result(&case.name, "probe concurrency", CONCURRENCY_CAUSE);
+        let en = result.render_table();
+        assert!(en.contains("(setup)"), "got: {en}");
+        assert!(en.contains("probe_concurrency"), "EN bilingüe: {en}");
+        assert!(en.contains("must be >= 2"), "EN: {en}");
+        assert!(en.contains("Spanish:"), "trae el ES: {en}");
+        assert!(en.contains("FAIL"));
+        let es = result.render_table_es();
+        assert!(es.contains("caso 'vip'"), "ES: {es}");
+        assert!(es.contains("(setup)"), "la acción queda EN: {es}");
+        assert!(es.contains("FALLA"));
     }
 
     // ---- caminata de rutas de canal ----
@@ -1383,5 +2218,344 @@ mod tests {
         for (scenario, probe) in pairs {
             assert_eq!(ProbeAction::from(scenario), probe);
         }
+    }
+
+    // ---- Fase 2: acciones de rangos/permisos sobre target/scratch ----
+
+    /// Referencias de grupo de server para el G4: sólo las acciones de
+    /// rangos de server las traen (SetChannelGroup queda fuera — G4 sólo
+    /// protege grupos de server, ver la doc del helper).
+    #[test]
+    fn helper_action_server_group_ref_solo_rangos() {
+        let add = ScenarioAction::AddToServerGroup {
+            group: "Miembros".to_owned(),
+        };
+        let del = ScenarioAction::RemoveFromServerGroup {
+            group: "12".to_owned(),
+        };
+        let chgrp = ScenarioAction::SetChannelGroup {
+            group: "Nuevo".to_owned(),
+            path: "Lobby".to_owned(),
+        };
+        let perm = ScenarioAction::SetClientPermission {
+            name: "i_client_talk_power".to_owned(),
+            value: 40,
+        };
+        assert_eq!(action_server_group_ref(&add), Some("Miembros"));
+        assert_eq!(action_server_group_ref(&del), Some("12"));
+        assert_eq!(action_server_group_ref(&chgrp), None);
+        assert_eq!(action_server_group_ref(&perm), None);
+        assert_eq!(
+            action_server_group_ref(&ScenarioAction::RequestTalkPower),
+            None
+        );
+    }
+
+    /// Serde de las 5 variantes nuevas: JSON externamente etiquetado con
+    /// sus campos exactos, roundtrip completo, y `target: {}` /
+    /// `scratch_group: {}` deserializan con defaults (el JSON de ANTES de
+    /// la Fase 2 sigue cargando igual).
+    #[test]
+    fn acciones_nuevas_serde_roundtrip_y_esquema_viejo_carga_igual() {
+        let case = ScenarioCase {
+            name: "moderador".to_owned(),
+            as_server_groups: vec![12],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![],
+                as_channel_group: None,
+            }),
+            scratch_group: Some(ScenarioScratch { copy_from: None }),
+            actions: vec![
+                ScenarioAction::AddToServerGroup {
+                    group: "Miembros".to_owned(),
+                },
+                ScenarioAction::RemoveFromServerGroup {
+                    group: "384".to_owned(),
+                },
+                ScenarioAction::SetChannelGroup {
+                    group: "Nuevo".to_owned(),
+                    path: "Lobby".to_owned(),
+                },
+                ScenarioAction::SetClientPermission {
+                    name: "i_client_talk_power".to_owned(),
+                    value: 40,
+                },
+                ScenarioAction::SetGroupPermission {
+                    name: "b_channel_create_temporary".to_owned(),
+                    value: 1,
+                },
+            ],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let v = serde_json::to_value(&case).expect("serialize");
+        assert_eq!(
+            v["actions"][0],
+            serde_json::json!({ "AddToServerGroup": { "group": "Miembros" } })
+        );
+        assert_eq!(
+            v["actions"][1],
+            serde_json::json!({ "RemoveFromServerGroup": { "group": "384" } })
+        );
+        assert_eq!(
+            v["actions"][2],
+            serde_json::json!({ "SetChannelGroup": { "group": "Nuevo", "path": "Lobby" } })
+        );
+        assert_eq!(
+            v["actions"][3],
+            serde_json::json!({
+                "SetClientPermission": { "name": "i_client_talk_power", "value": 40 }
+            })
+        );
+        assert_eq!(
+            v["actions"][4],
+            serde_json::json!({
+                "SetGroupPermission": { "name": "b_channel_create_temporary", "value": 1 }
+            })
+        );
+        let back: ScenarioCase = serde_json::from_value(v).expect("deserialize");
+        assert_eq!(back, case);
+
+        // `target: {}` y `scratch_group: {}` vacíos: defaults (None/vec![]).
+        let pelado: ScenarioCase = serde_json::from_value(serde_json::json!({
+            "name": "mod",
+            "as_server_groups": [12],
+            "target": {},
+            "scratch_group": {},
+            "actions": [{ "AddToServerGroup": { "group": "M" } }],
+            "expect": "any",
+        }))
+        .expect("targets vacíos");
+        assert_eq!(
+            pelado.target.as_ref().map(|t| t.as_server_groups.clone()),
+            Some(vec![])
+        );
+        assert_eq!(
+            pelado
+                .scratch_group
+                .as_ref()
+                .and_then(|s| s.copy_from.clone()),
+            None
+        );
+
+        // El esquema de ANTES de la Fase 2 (sin las variantes nuevas) sigue
+        // cargando sin cambios.
+        let viejo: ScenarioCase = serde_json::from_value(serde_json::json!({
+            "name": "old",
+            "as_server_groups": [],
+            "actions": [
+                { "JoinChannel": { "path": "Lobby", "password": null } },
+                "RequestTalkPower"
+            ],
+            "expect": "any",
+        }))
+        .expect("esquema viejo");
+        assert_eq!(viejo.actions.len(), 2);
+    }
+
+    /// G4 PRE-FLIGHT de las acciones de rangos (Fase 2): un
+    /// `AddToServerGroup` cuyo `group` es el sgid protegido (numérico)
+    /// produce UNA fila `(setup)` "validate action groups (G4)" y NADA se
+    /// conecta (mismo patrón que el G5 de nombres).
+    #[tokio::test]
+    async fn g4_de_los_grupos_de_las_acciones_es_una_fila_setup() {
+        let dir = TempDir::new("scenario-g4-actions");
+        let admin = Arc::new(GuardedApi::new(
+            FakeServer::new(),
+            GuardConfig {
+                protected_server_groups: vec![9],
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 4);
+
+        let case = ScenarioCase {
+            name: "grant-sa".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![],
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![ScenarioAction::AddToServerGroup {
+                group: "9".to_owned(),
+            }],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let result = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect("el fallo de setup es una fila, NO un Err");
+        assert!(!result.pass);
+        assert_eq!(result.rows.len(), 1, "UNA fila, sin filas por acción");
+        assert_eq!(result.rows[0].action, "(setup)");
+        assert!(
+            result.rows[0]
+                .actual
+                .contains("validate action groups (G4)")
+                && result.rows[0].actual.contains("G4")
+                && result.rows[0].actual.contains('9'),
+            "nombra la etapa, la regla y el sgid: {}",
+            result.rows[0].actual
+        );
+        assert!(
+            result.rows[0].actual.contains("Spanish:"),
+            "bilingüe: {}",
+            result.rows[0].actual
+        );
+        assert!(manager.live_probes().is_empty(), "nada se conectó");
+        assert!(
+            crate::probe::state::load_state(&dir.path().join("probes_state.json"))
+                .expect("load")
+                .is_empty()
+        );
+    }
+
+    /// El G4 de acciones resuelve también por NOMBRE contra el listado de
+    /// la admin; un grupo NO protegido pasa el pre-vuelo (el caso llega
+    /// hasta el spawn del actor, que falla con la fábrica offline → Err
+    /// real, NO fila setup).
+    #[tokio::test]
+    async fn g4_de_acciones_resuelve_nombres_y_deja_pasar_los_normales() {
+        let dir = TempDir::new("scenario-g4-actions-name");
+        let server = FakeServer::new();
+        server.add_group(crate::model::Group {
+            kind: GroupKind::Server,
+            id: 9,
+            name: "Server Admin".to_owned(),
+            type_: None,
+        });
+        let admin = Arc::new(GuardedApi::new(
+            server,
+            GuardConfig {
+                protected_server_groups: vec![9],
+                editor_cldbid: 1,
+                ..GuardConfig::default()
+            },
+        ));
+        let manager = manager_failing(admin.clone(), &dir, 4);
+
+        // Por nombre protegido → fila setup.
+        let case = ScenarioCase {
+            name: "grant-sa-name".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![],
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![ScenarioAction::AddToServerGroup {
+                group: "Server Admin".to_owned(),
+            }],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let result = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect("fila setup");
+        assert!(!result.pass);
+        assert_eq!(result.rows[0].action, "(setup)");
+        assert!(
+            result.rows[0].actual.contains("G4"),
+            "{}",
+            result.rows[0].actual
+        );
+
+        // Grupo normal (12): el pre-vuelo pasa y el caso llega al spawn.
+        let case = ScenarioCase {
+            name: "grant-ok".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: Some(ScenarioTarget {
+                as_server_groups: vec![],
+                as_channel_group: None,
+            }),
+            scratch_group: None,
+            actions: vec![ScenarioAction::AddToServerGroup {
+                group: "12".to_owned(),
+            }],
+            expect: Expect::All(ExpectedOutcome::Any),
+        };
+        let cause = run_case(&manager, &admin, &case, &CatalogView::default())
+            .await
+            .expect_err("pre-vuelo pasó; el spawn offline falla con Err real");
+        assert!(
+            matches!(cause, ProbeError::Connect(_)),
+            "NO fue un bloqueo de setup: {cause:?}"
+        );
+    }
+
+    /// Summary y render EN/ES de las filas nuevas (resumen compacto EN,
+    /// tabla ES traducida — patrón D10).
+    #[test]
+    fn filas_nuevas_renderizan_en_es() {
+        let case = ScenarioCase {
+            name: "mod".to_owned(),
+            as_server_groups: vec![],
+            as_channel_group: None,
+            target: None,
+            scratch_group: None,
+            actions: vec![
+                ScenarioAction::AddToServerGroup {
+                    group: "Miembros".to_owned(),
+                },
+                ScenarioAction::RemoveFromServerGroup {
+                    group: "12".to_owned(),
+                },
+                ScenarioAction::SetChannelGroup {
+                    group: "Nuevo".to_owned(),
+                    path: "Lobby".to_owned(),
+                },
+                ScenarioAction::SetClientPermission {
+                    name: "i_client_talk_power".to_owned(),
+                    value: 40,
+                },
+                ScenarioAction::SetGroupPermission {
+                    name: "b_channel_create_temporary".to_owned(),
+                    value: 1,
+                },
+            ],
+            expect: Expect::Per(vec![
+                ExpectedOutcome::Any,
+                ExpectedOutcome::Any,
+                ExpectedOutcome::Any,
+                ExpectedOutcome::Denied,
+                ExpectedOutcome::Any,
+            ]),
+        };
+        let outcomes = vec![
+            Some(allowed("added sgid=12 to cldbid=5")),
+            Some(allowed("removed sgid=12 from cldbid=5")),
+            Some(allowed("set channel group cgid=8 cid=9 for cldbid=5")),
+            Some(denied(Some("i_permission_modify_power"))),
+            Some(errored()),
+        ];
+        let result = evaluate(&case, &outcomes, &CatalogView::default());
+        let en = result.render_table();
+        assert!(en.contains("AddToServerGroup 'Miembros'"), "{en}");
+        assert!(en.contains("RemoveFromServerGroup '12'"), "{en}");
+        assert!(en.contains("SetChannelGroup 'Nuevo' on 'Lobby'"), "{en}");
+        assert!(
+            en.contains("SetClientPermission i_client_talk_power=40"),
+            "{en}"
+        );
+        assert!(
+            en.contains("SetGroupPermission b_channel_create_temporary=1 (scratch)"),
+            "{en}"
+        );
+        assert!(en.contains("DENIED (i_permission_modify_power)"), "{en}");
+        assert!(
+            en.contains("SUMMARY: case 'mod' — PASS (5/5 actions)"),
+            "{en}"
+        );
+        let es = result.render_table_es();
+        assert!(es.contains("acción AddToServerGroup 'Miembros'"), "{es}");
+        assert!(es.contains("esperado CUALQUIERA"), "{es}");
+        assert!(
+            es.contains("acción SetClientPermission i_client_talk_power=40 | esperado DENEGADO"),
+            "{es}"
+        );
+        assert!(es.contains("RESUMEN: caso 'mod'"), "{es}");
     }
 }

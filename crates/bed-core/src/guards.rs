@@ -512,6 +512,12 @@ impl<T: ServerApi> ServerApi for GuardedApi<T> {
         self.inner.client_db_info(cldbid).await
     }
 
+    /// Lectura (sin guards): los grupos REALES del cldbid los usa el cleanup
+    /// del gestor de probes (red de seguridad F0 0.7).
+    async fn server_groups_by_client(&self, cldbid: u32) -> Result<Vec<u32>, ApiError> {
+        self.inner.server_groups_by_client(cldbid).await
+    }
+
     async fn permissions(&self, target: &PermTarget) -> Result<Vec<PermEntry>, ApiError> {
         self.inner.permissions(target).await
     }

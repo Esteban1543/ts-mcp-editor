@@ -712,6 +712,38 @@ impl ServerApi for LiveServerApi {
         }
     }
 
+    /// `servergroupsbyclientid cldbid=` (caps 853: OK). Mapeo de
+    /// `query_server_groups` de la CLI: filas `notifyservergroupsbyclientid`
+    /// con `sgid` (se descartan partes cuyo `cldbid` no coincida); sin
+    /// grupos explícitos el server responde 1281 → `Ok(vec![])` (guest).
+    /// VEO ZOMBIS: tras un `clientdbdelete` el comando SIGUE listando las
+    /// membresías (F0 0.7 del spike `phase1-grant`) — exactamente lo que la
+    /// red de seguridad del cleanup necesita.
+    async fn server_groups_by_client(&self, cldbid: u32) -> Result<Vec<u32>, ApiError> {
+        let cmd = CommandBuilder::new("servergroupsbyclientid").arg("cldbid", cldbid);
+        let lines = match self.exec_lines(&cmd).await {
+            Ok(lines) => lines,
+            Err(ApiError::Server(TsError::Empty { .. })) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        for part in parts_of_line(&lines, "notifyservergroupsbyclientid") {
+            let Some(sgid) = part.get("sgid").and_then(|v| v.parse::<u32>().ok()) else {
+                continue;
+            };
+            if let Some(value) = part.get("cldbid")
+                && value != cldbid.to_string()
+            {
+                continue;
+            }
+            if !out.contains(&sgid) {
+                out.push(sgid);
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
     /// `*permlist` del destino con `-permsid` (caps A/C: OK). Sin permisos
     /// asignados el server responde 1281 → `Ok(vec![])` (semántica pedida
     /// por la orquestación: "sin asignaciones" no es error).

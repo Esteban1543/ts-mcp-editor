@@ -13,7 +13,10 @@
 //!   (`Mutex<HashMap<uid, ProbeRecord>>`) y recalcula el archivo en cada
 //!   mutación: contenido del archivo ∪ registro − bajas (escritura atómica).
 //!   El barrido de huérfanas es archivo − registro: probes de runs
-//!   anteriores (panic/crash) que este proceso no conoce.
+//!   anteriores (panic/crash) que este proceso no conoce. Los grupos de
+//!   server SCRATCH del runner de escenarios (4.3) van al MISMO archivo
+//!   (`ProbeState::scratch_groups`): mismo ciclo registra/baja y el barrido
+//!   los elimina con force=1.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -71,6 +74,14 @@ impl ProbeRecord {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeState {
     pub probes: Vec<ProbeRecord>,
+    /// Grupos de server TEMPORALES ("scratch") creados por el runner de
+    /// escenarios (4.3) y aún no borrados: el cleanup del caso los borra y
+    /// los da de baja; si el proceso muere antes, el barrido de huérfanas
+    /// los elimina con force=1 en la pasada siguiente. `#[serde(default)]`:
+    /// archivos de runs anteriores (sin el campo) cargan vacíos;
+    /// `skip_serializing_if` mantiene el JSON de siempre cuando está vacío.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scratch_groups: Vec<u32>,
 }
 
 /// Segundos Unix actuales (0 si el reloj del sistema va mal).
@@ -89,15 +100,30 @@ fn tmp_path(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Escribe el estado COMPLETO de forma atómica: serializa → escribe
-/// `<archivo>.tmp` → `rename` sobre `path`. Crea el directorio padre si
-/// falta; si el rename falla, limpia el temporal.
+/// Escribe las PROBES de forma atómica (sin grupos scratch — ver
+/// [`save_full`]): serializa → escribe `<archivo>.tmp` → `rename` sobre
+/// `path`. Crea el directorio padre si falta; si el rename falla, limpia
+/// el temporal.
 ///
 /// # Errors
 ///
 /// Cadena con la causa (ruta + mensaje de E/S o serialización); jamás
 /// material de identidad (el archivo solo lleva uids/nicknames/clds).
 pub fn save_state(path: &Path, probes: &[ProbeRecord]) -> Result<(), String> {
+    save_full(path, probes, &[])
+}
+
+/// [`save_state`] con los grupos scratch del perfil (forma completa que usa
+/// el libro contable; el JSON lleva la sección sólo cuando no está vacía).
+///
+/// # Errors
+///
+/// Cadena con la causa (ruta + mensaje de E/S o serialización).
+pub fn save_full(
+    path: &Path,
+    probes: &[ProbeRecord],
+    scratch_groups: &[u32],
+) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -105,6 +131,7 @@ pub fn save_state(path: &Path, probes: &[ProbeRecord]) -> Result<(), String> {
     }
     let state = ProbeState {
         probes: probes.to_vec(),
+        scratch_groups: scratch_groups.to_vec(),
     };
     let json = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
     let tmp = tmp_path(path);
@@ -118,18 +145,30 @@ pub fn save_state(path: &Path, probes: &[ProbeRecord]) -> Result<(), String> {
     }
 }
 
-/// Lee el estado. Archivo ausente → lista vacía (arranque limpio). Archivo
-/// corrupto o ilegible → `Err` con la causa: el llamador (barrido) lo trata
-/// como vacío y reporta el error; NUNCA entra en pánico.
-pub fn load_state(path: &Path) -> Result<Vec<ProbeRecord>, String> {
+/// Lee el estado COMPLETO (probes + grupos scratch). Archivo ausente →
+/// listas vacías (arranque limpio). Archivo corrupto o ilegible → `Err` con
+/// la causa; NUNCA entra en pánico.
+pub fn load_full(path: &Path) -> Result<(Vec<ProbeRecord>, Vec<u32>), String> {
     let data = match fs::read_to_string(path) {
         Ok(data) => data,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let state: ProbeState = serde_json::from_str(&data)
         .map_err(|e| format!("corrupted probe state {}: {e}", path.display()))?;
-    Ok(state.probes)
+    Ok((state.probes, state.scratch_groups))
+}
+
+/// Lee las probes del estado (espejo de [`load_full`] para los callers que
+/// no llevan grupos scratch).
+///
+/// # Errors
+///
+/// Cadena con la causa si el archivo es corrupto o ilegible.
+pub fn load_state(path: &Path) -> Result<Vec<ProbeRecord>, String> {
+    load_full(path).map(|(probes, _)| probes)
 }
 
 /// Libro contable: registro vivo de probes de ESTE proceso + el archivo de
@@ -141,6 +180,10 @@ pub fn load_state(path: &Path) -> Result<Vec<ProbeRecord>, String> {
 pub struct ProbeBookkeeping {
     state_path: PathBuf,
     registry: Mutex<HashMap<String, ProbeRecord>>,
+    /// Grupos scratch seguidos por ESTE proceso (patrón `track_channel` con
+    /// deberes del caller: el runner los registra tras crearlos y los da de
+    /// baja tras borrarlos; el barrido elimina los que queden en el archivo).
+    scratch: Mutex<Vec<u32>>,
 }
 
 impl ProbeBookkeeping {
@@ -149,6 +192,7 @@ impl ProbeBookkeeping {
         Self {
             state_path,
             registry: Mutex::new(HashMap::new()),
+            scratch: Mutex::new(Vec::new()),
         }
     }
 
@@ -158,22 +202,29 @@ impl ProbeBookkeeping {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn scratch_lock(&self) -> std::sync::MutexGuard<'_, Vec<u32>> {
+        self.scratch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Reescribe el archivo: contenido actual ∪ registro vivo −
-    /// `remove_uids`. Escritura atómica ([`save_state`]).
+    /// `remove_uids`, y grupos scratch ∪ registro vivo de scratch −
+    /// `remove_scratch`. Escritura atómica ([`save_full`]).
     ///
     /// Archivo corrupto → se IGNORA el contenido previo (el nuevo estado es
     /// el registro vivo): un archivo ilegible no se puede fusionar y el
     /// barrido no pierde nada porque su plan venía de la misma lectura
     /// fallida. Se avisa por log.
-    fn persist(&self, remove_uids: &[&str]) -> Result<(), String> {
-        let mut file = match load_state(&self.state_path) {
-            Ok(file) => file,
+    fn persist(&self, remove_uids: &[&str], remove_scratch: &[u32]) -> Result<(), String> {
+        let (mut file, mut file_scratch) = match load_full(&self.state_path) {
+            Ok(state) => state,
             Err(cause) => {
                 tracing::warn!(
                     %cause,
                     "probes_state.json ilegible: se reescribe con el registro vivo"
                 );
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
         for record in self.registry_lock().values() {
@@ -183,7 +234,13 @@ impl ProbeBookkeeping {
         for uid in remove_uids {
             file.retain(|r| r.uid != *uid);
         }
-        save_state(&self.state_path, &file)
+        for sgid in self.scratch_lock().iter() {
+            if !file_scratch.contains(sgid) {
+                file_scratch.push(*sgid);
+            }
+        }
+        file_scratch.retain(|sgid| !remove_scratch.contains(sgid));
+        save_full(&self.state_path, &file, &file_scratch)
     }
 
     /// Registra (o sustituye) un probe en el registro vivo y persiste. Si
@@ -196,7 +253,7 @@ impl ProbeBookkeeping {
         let previous = self
             .registry_lock()
             .insert(record.uid.clone(), record.clone());
-        if let Err(cause) = self.persist(&[]) {
+        if let Err(cause) = self.persist(&[], &[]) {
             let mut registry = self.registry_lock();
             match previous {
                 Some(previous) => {
@@ -225,7 +282,7 @@ impl ProbeBookkeeping {
         let Some(previous) = previous else {
             return Ok(false);
         };
-        if let Err(cause) = self.persist(&[]) {
+        if let Err(cause) = self.persist(&[], &[]) {
             self.registry_lock()
                 .get_mut(uid)
                 .expect("se revirtió solo el valor")
@@ -254,7 +311,7 @@ impl ProbeBookkeeping {
                 Some(cid)
             }
         };
-        if let Err(cause) = self.persist(&[]) {
+        if let Err(cause) = self.persist(&[], &[]) {
             if let Some(cid) = added {
                 self.registry_lock()
                     .get_mut(uid)
@@ -289,7 +346,7 @@ impl ProbeBookkeeping {
                 Some(sgid)
             }
         };
-        if let Err(cause) = self.persist(&[]) {
+        if let Err(cause) = self.persist(&[], &[]) {
             if let Some(sgid) = added {
                 self.registry_lock()
                     .get_mut(uid)
@@ -309,8 +366,71 @@ impl ProbeBookkeeping {
     /// [`String`] si la escritura del archivo falla.
     pub fn unregister(&self, uid: &str) -> Result<Option<ProbeRecord>, String> {
         let removed = self.registry_lock().remove(uid);
-        self.persist(&[uid])?;
+        self.persist(&[uid], &[])?;
         Ok(removed)
+    }
+
+    /// Sigue un grupo de server SCRATCH creado por el runner de escenarios
+    /// (patrón `track_channel`): queda en el registro vivo y en el archivo
+    /// para que el cleanup del caso lo borre — o el barrido de huérfanas si
+    /// el proceso muere antes. Si la escritura falla se revierte el alta.
+    ///
+    /// # Errors
+    /// [`String`] con fallo de escritura.
+    pub fn track_scratch_group(&self, sgid: u32) -> Result<(), String> {
+        let added = {
+            let mut scratch = self.scratch_lock();
+            if scratch.contains(&sgid) {
+                None
+            } else {
+                scratch.push(sgid);
+                Some(sgid)
+            }
+        };
+        if let Err(cause) = self.persist(&[], &[]) {
+            if added.is_some() {
+                self.scratch_lock().retain(|tracked| *tracked != sgid);
+            }
+            return Err(cause);
+        }
+        Ok(())
+    }
+
+    /// Da de baja un grupo scratch ya BORRADO del server (registro vivo y
+    /// archivo). `false` si no estaba (repaso idempotente).
+    ///
+    /// # Errors
+    /// [`String`] si la escritura del archivo falla (el sgid SIGUE registrado
+    /// para que el barrido lo repase).
+    pub fn untrack_scratch_group(&self, sgid: u32) -> Result<bool, String> {
+        let had = self.scratch_lock().contains(&sgid);
+        self.scratch_lock().retain(|tracked| *tracked != sgid);
+        self.persist(&[], &[sgid])?;
+        Ok(had)
+    }
+
+    /// Grupos scratch VIGENTES: los del archivo (incluye huérfanos de runs
+    /// muertos) ∪ el registro vivo de este proceso. Es la lista que barre
+    /// [`super::manager`] con `delete_group force=1`.
+    #[must_use]
+    pub fn scratch_groups(&self) -> Vec<u32> {
+        let mut out = match load_full(&self.state_path) {
+            Ok((_, scratch)) => scratch,
+            Err(cause) => {
+                tracing::warn!(
+                    %cause,
+                    "probes_state.json ilegible para los scratch: sólo el registro vivo"
+                );
+                Vec::new()
+            }
+        };
+        for sgid in self.scratch_lock().iter() {
+            if !out.contains(sgid) {
+                out.push(*sgid);
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     /// Copia del registro de un uid vivo, si está.
@@ -609,5 +729,80 @@ mod tests {
     /// Ruta del archivo de estado dentro del TempDir del test.
     fn book_path(dir: &TempDir) -> std::path::PathBuf {
         dir.path().join("probes_state.json")
+    }
+
+    // ---- scratch groups: registro vivo ↔ archivo ----
+
+    /// `track_scratch_group` / `untrack_scratch_group` (patrón
+    /// `track_channel`): dedup, persistencia en el archivo y baja; la
+    /// lectura `scratch_groups` une archivo ∪ registro vivo.
+    #[test]
+    fn scratch_groups_se_siguen_y_se_dan_de_baja() {
+        let dir = TempDir::new("bk-scratch");
+        let book = ProbeBookkeeping::new(book_path(&dir));
+
+        book.track_scratch_group(41).expect("track");
+        book.track_scratch_group(41).expect("track duplicado");
+        book.track_scratch_group(43).expect("track");
+        assert_eq!(book.scratch_groups(), vec![41, 43]);
+
+        let file = load_full(&book_path(&dir)).expect("load");
+        assert_eq!(file.1, vec![41, 43], "persistido en el archivo");
+
+        book.untrack_scratch_group(41).expect("untrack");
+        assert!(
+            !book.untrack_scratch_group(41).expect("repaso"),
+            "segunda baja = no estaba (idempotente)"
+        );
+        assert_eq!(book.scratch_groups(), vec![43], "solo el 43 sigue");
+        assert_eq!(
+            load_full(&book_path(&dir)).expect("load").1,
+            vec![43],
+            "la baja también persiste"
+        );
+    }
+
+    /// Un `probes_state.json` de un run ANTERIOR (sin la sección
+    /// `scratch_groups`) carga igual y no pierde las probes: el archivo
+    /// viejo no se invalida (`#[serde(default)]` + `skip_serializing_if`).
+    #[test]
+    fn state_sin_scratch_groups_carga_igual() {
+        let dir = TempDir::new("state-old-schema-scratch");
+        let path = book_path(&dir);
+        std::fs::write(
+            &path,
+            r#"{"probes":[{"uid":"old","nickname":"Bot Edicion (TESTER-old)",
+                "cldbid":7,"created_channels":[],"spawned_at":1700000000}]}"#,
+        )
+        .unwrap();
+        let (probes, scratch) = load_full(&path).expect("load");
+        assert_eq!(probes.len(), 1);
+        assert!(scratch.is_empty(), "default vacío");
+        // Y un guardado posterior no AÑADE la sección vacía al JSON.
+        save_state(&path, &probes).expect("save");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("scratch_groups"),
+            "sección vacía omitida: {text}"
+        );
+    }
+
+    /// Los scratch del archivo sobreviven escrituras del registro vivo
+    /// (persist = archivo ∪ registro − bajas) hasta su baja explícita.
+    #[test]
+    fn scratch_groups_sobreviven_persist_de_probes() {
+        let dir = TempDir::new("bk-scratch-merge");
+        let book = ProbeBookkeeping::new(book_path(&dir));
+        book.track_scratch_group(77).expect("track");
+        book.register(record("live", 3, &[])).expect("register");
+        book.track_group("live", 12).expect("track group");
+
+        assert_eq!(
+            book.scratch_groups(),
+            vec![77],
+            "el scratch sigue tras mutar probes"
+        );
+        book.untrack_scratch_group(77).expect("untrack");
+        assert!(book.scratch_groups().is_empty());
     }
 }
