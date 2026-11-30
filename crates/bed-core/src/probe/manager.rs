@@ -80,7 +80,12 @@ pub trait ProbeConnFactory: Send + Sync {
     /// Conecta un probe con ESE nickname: identidad desechable nueva por
     /// intento y hwid único por intento (default del actor de conexión).
     /// La causa del fallo es la cadena del actor (sin material de identidad).
-    fn connect(&self, nickname: &str) -> BoxFut<'_, Result<BedConnection, String>>;
+    /// EN: also returns the connect attempts consumed (perf observation:
+    /// the scenario reports the actor's count as `retries`).
+    /// ES: devuelve TAMBIÉN los intentos de conexión consumidos
+    /// (observación perf: el runner lo reporta como `retries` del caso;
+    /// 0 si la conexión falló y no hay stats).
+    fn connect(&self, nickname: &str) -> BoxFut<'_, Result<(BedConnection, usize), String>>;
 }
 
 /// Fábrica real: `BedConnection::connect` con reintentos y la configuración
@@ -111,7 +116,7 @@ impl RealConnFactory {
 }
 
 impl ProbeConnFactory for RealConnFactory {
-    fn connect(&self, nickname: &str) -> BoxFut<'_, Result<BedConnection, String>> {
+    fn connect(&self, nickname: &str) -> BoxFut<'_, Result<(BedConnection, usize), String>> {
         let this = self.clone();
         let nickname = nickname.to_owned();
         Box::pin(async move {
@@ -124,7 +129,9 @@ impl ProbeConnFactory for RealConnFactory {
                     .rate_limit_cmds_per_sec(this.rate_limit_cmds_per_sec)
                     .command_timeout(this.command_timeout);
                 match BedConnection::connect(params).await {
-                    Ok(con) => return Ok(con),
+                    // Intentos consumidos: observación perf (Fase 2 del plan
+                    // de rendimiento — el `retries` del caso de escenario).
+                    Ok(con) => return Ok((con, attempt)),
                     Err(cause) => last = cause.to_string(),
                 }
                 tracing::warn!(attempt, "conexión de probe falló; se reintenta");
@@ -174,6 +181,11 @@ pub struct Probe {
     pub nickname: String,
     /// cldbid en la base de clientes (0 = aún sin resolver).
     pub cldbid: u32,
+    /// EN: connect attempts consumed while spawning (perf plan, Fase 2: the
+    /// scenario reports it as `retries` of the case).
+    /// ES: intentos de conexión consumidos al spawnear (plan de rendimiento,
+    /// Fase 2: el caso lo reporta como `retries`). 0 si la conexión falló.
+    pub connect_attempts: usize,
     /// Conexión propia del probe (comandos crudos de las acciones 4.2).
     conn: Arc<BedConnection>,
     /// Puerto hacia el gestor (asignación de grupos y cleanup).
@@ -384,8 +396,8 @@ impl<T: ServerApi + 'static> ProbeManager<T> {
             .register(record)
             .map_err(ProbeError::State)?;
 
-        let conn = match self.shared.factory.connect(&nickname).await {
-            Ok(conn) => Arc::new(conn),
+        let (conn, connect_attempts) = match self.shared.factory.connect(&nickname).await {
+            Ok((conn, attempts)) => (Arc::new(conn), attempts),
             Err(cause) => {
                 // Sin conexión no hay probe: retirar la entrada (si la
                 // retirada falla, el barrido la limpiará: cldbid 0 → no-op).
@@ -414,6 +426,7 @@ impl<T: ServerApi + 'static> ProbeManager<T> {
             uid,
             nickname,
             cldbid,
+            connect_attempts,
             conn,
             bridge: self.shared.clone(),
             slot: Mutex::new(Some(permit)),

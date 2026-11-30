@@ -5,6 +5,11 @@
 //! ([`ScenarioResult`], serializable para la IA — D10). [`ScenarioCase`] es
 //! la superficie JSON que Fase 5 expone como entrada de `probe_run`.
 //!
+//! Fase 2 del plan de rendimiento: cada caso publica UNA línea
+//! `tracing::info!` (target `perf`, mensaje `probe_case`) con el desglose de
+//! tiempos por fase ([`ProbeTimings`]) — observación PURA: el resultado, la
+//! tabla y el esquema de `probe_run` no cambian.
+//!
 //! # Reparto puro/impuro (patrón 4.2)
 //!
 //! * PURO (unit sin conexión): [`evaluate`] (veredictos + expectativas →
@@ -468,11 +473,70 @@ fn expected_label_es_of(en: &str) -> &'static str {
 
 // ------------------------------------------------------------- runner ----
 
+/// Desglose de tiempos de UN caso de escenario (Fase 2 del plan de
+/// rendimiento): se publica como UNA línea `tracing` (target `perf`, nivel
+/// `info`, mensaje `probe_case`) al terminar el caso — mismo target/estilo
+/// que [`crate::snapshot::CaptureTimings`] para filtrarlas juntas con
+/// `RUST_LOG=perf=info`. Observación PURA: no cambia el resultado, la tabla
+/// ni el esquema de `probe_run`.
+#[derive(Debug, Default, Clone, Copy)]
+struct ProbeTimings {
+    /// EN: full wall of the ACTOR spawn (semaphore + bookkeeping + connect
+    /// WITH 521/530 retries and pauses + cldbid read).
+    /// ES: wall completo del spawn del ACTOR (semáforo + registro + conexión
+    /// CON reintentos 521/530 y pausas + lectura del cldbid) — el sospechoso
+    /// principal del plan.
+    connect_ms: u64,
+    /// EN: full wall of the TARGET spawn (0 if the case has no target).
+    /// ES: wall completo del spawn del TARGET (0 si el caso no lleva target).
+    target_connect_ms: u64,
+    /// EN: scratch group creation (and `copy_from`, if any) + tracking.
+    /// ES: creación del grupo scratch (y `copy_from` si lo hay) + registro.
+    scratch_ms: u64,
+    /// EN: the rest of the case preparation: pre-spawn validations (G5, G4),
+    /// group/channel-group assignment (actor AND target) and the action ctx.
+    /// ES: el resto de la preparación del caso: validaciones pre-spawn
+    /// (G5, G4), asignación de grupos de server y grupo de canal (actor Y
+    /// target) y el ctx de acciones.
+    setup_ms: u64,
+    /// EN: execution of the case's actions, in series.
+    /// ES: ejecución de las acciones del caso, en serie.
+    actions_ms: u64,
+    /// EN: guaranteed cleanup of the case (probes + scratch group).
+    /// ES: limpieza garantizada del caso (probes + grupo scratch).
+    cleanup_ms: u64,
+    /// EN: full wall of the case.
+    /// ES: wall completo del caso (las fases NO lo suman exacto: queda el
+    /// hueco pura local — evaluación y serialización).
+    total_ms: u64,
+    /// EN: number of actions of the case. ES: número de acciones del caso.
+    actions: u64,
+    /// EN: connect attempts consumed by the ACTOR (0 if the spawn failed).
+    /// ES: intentos de conexión consumidos por la ACTORA (0 si el spawn
+    /// falló: la fábrica no devuelve stats en el `Err`).
+    retries: u64,
+    /// EN: did the case NOT pass (failed row/setup or spawn `Err`)?
+    /// ES: ¿el caso NO pasó (fila/setup fallida o spawn en `Err`)?
+    failed: bool,
+}
+
+impl ProbeTimings {
+    /// ms redondeados de un tramo (misma convención que `CaptureTimings`).
+    fn ms(d: std::time::Duration) -> u64 {
+        (d.as_micros() + 500) as u64 / 1000
+    }
+}
+
 /// Corre UN caso con una probe NUEVA (y, si el caso lo pide, un TARGET y un
 /// grupo scratch) y devuelve la tabla. El caller creó antes los grupos y
 /// canales que el caso cita; TODO lo que el runner crea se limpia al final
 /// SIEMPRE (éxito o fallo), en orden: actor probe → target probe → grupo
 /// scratch.
+///
+/// Fase 2 del plan de rendimiento: al terminar publica UNA línea `tracing`
+/// (target `perf`, mensaje `probe_case`) con el desglose de tiempos por fase
+/// ([`ProbeTimings`]) — observación pura: ni el resultado ni la tabla
+/// cambian.
 ///
 /// Antes de spawnear NADA valida lo puro y lo resoluble offline: el G5 de
 /// los nombres ([`actions_respect_test_prefix`] con la config del admin),
@@ -499,10 +563,54 @@ pub async fn run_case<T: ServerApi + 'static>(
     case: &ScenarioCase,
     view: &CatalogView,
 ) -> Result<ScenarioResult, ProbeError> {
+    // Fase 2 del plan de rendimiento: cronometrar el caso entero y publicar
+    // UNA línea `perf` al salir (TAMBIÉN en los caminos de error — por eso
+    // el cuerpo vive en `run_case_timed` y la línea va aquí).
+    let total = std::time::Instant::now();
+    let mut perf = ProbeTimings::default();
+    let outcome = run_case_timed(manager, api, case, view, &mut perf).await;
+    perf.total_ms = ProbeTimings::ms(total.elapsed());
+    perf.actions = u64::try_from(case.actions.len()).unwrap_or(u64::MAX);
+    perf.failed = match &outcome {
+        Err(_) => true,
+        Ok(result) => !result.pass,
+    };
+    tracing::info!(
+        target: "perf",
+        case = %case.name,
+        total_ms = perf.total_ms,
+        connect_ms = perf.connect_ms,
+        target_connect_ms = perf.target_connect_ms,
+        scratch_ms = perf.scratch_ms,
+        setup_ms = perf.setup_ms,
+        actions_ms = perf.actions_ms,
+        cleanup_ms = perf.cleanup_ms,
+        actions = perf.actions,
+        retries = perf.retries,
+        failed = perf.failed,
+        "probe_case"
+    );
+    outcome
+}
+
+/// Cuerpo de [`run_case`] con la medición (`&mut ProbeTimings`): la MISMA
+/// secuencia y veredictos de siempre — solo añade los `Instant` de cada fase.
+/// Ver la doc de [`run_case`] para el contrato completo.
+async fn run_case_timed<T: ServerApi + 'static>(
+    manager: &ProbeManager<T>,
+    api: &GuardedApi<T>,
+    case: &ScenarioCase,
+    view: &CatalogView,
+    perf: &mut ProbeTimings,
+) -> Result<ScenarioResult, ProbeError> {
+    // Validaciones pre-spawn (G5 + G4 de los grupos de las acciones +
+    // concurrencia + G4 del target): TODO cuenta como setup del caso.
+    let section = std::time::Instant::now();
     // G5 ANTES del spawn (nada que limpiar): en modo test, todo nombre de
     // CreateChannel del caso debe llevar el prefijo. Igual que el G4 de los
     // grupos: UNA fila fallida "(setup)", NO un Err.
     if let Err(cause) = actions_respect_test_prefix(api.config(), &case.actions) {
+        perf.setup_ms += ProbeTimings::ms(section.elapsed());
         return Ok(setup_failure_result(
             &case.name,
             "validate action names (G5)",
@@ -525,6 +633,7 @@ pub async fn run_case<T: ServerApi + 'static>(
         match validate_action_groups(api, &action_group_refs).await {
             Ok(()) => {}
             Err(cause) => {
+                perf.setup_ms += ProbeTimings::ms(section.elapsed());
                 return Ok(setup_failure_result(
                     &case.name,
                     "validate action groups (G4)",
@@ -536,6 +645,7 @@ pub async fn run_case<T: ServerApi + 'static>(
 
     // Concurrencia (pre-spawn): el target exige 2 permits SIMULTÁNEOS.
     if case.target.is_some() && manager.concurrency() < 2 {
+        perf.setup_ms += ProbeTimings::ms(section.elapsed());
         return Ok(setup_failure_result(
             &case.name,
             "probe concurrency",
@@ -548,36 +658,51 @@ pub async fn run_case<T: ServerApi + 'static>(
     if let Some(target) = &case.target
         && let Err(cause) = check_g4(api.config(), &target.as_server_groups)
     {
+        perf.setup_ms += ProbeTimings::ms(section.elapsed());
         return Ok(setup_failure_result(
             &case.name,
             "assign target groups",
             &cause.to_string(),
         ));
     }
+    perf.setup_ms += ProbeTimings::ms(section.elapsed());
 
     // Spawn del TARGET antes del actor (sufijo garantizado distinto —
     // [`target_suffix`]). Fallo aquí = Err: aún no hay nada que limpiar.
+    // El wall COMPLETO del spawn (con el bloque de conexión y sus pausas
+    // dentro) es la fase `target_connect_ms` (Fase 2 del plan de rendimiento).
     let target = match &case.target {
-        Some(_) => Some(manager.spawn(&target_suffix(&case.name)).await?),
+        Some(_) => {
+            let section = std::time::Instant::now();
+            let spawned = manager.spawn(&target_suffix(&case.name)).await;
+            perf.target_connect_ms = ProbeTimings::ms(section.elapsed());
+            Some(spawned?)
+        }
         None => None,
     };
 
     // Grupos/canal del target (mismo patrón que el actor; G4 ya pasó la
     // pre-verificación). Fallo → fila setup; la limpieza de abajo recoge al
-    // target.
-    if let (Some(cfg), Some(t)) = (case.target.as_ref(), target.as_ref())
-        && let Err((stage, cause)) =
+    // target. La asignación ES setup del caso (se cronometra en ambos
+    // desenlaces).
+    if let (Some(cfg), Some(t)) = (case.target.as_ref(), target.as_ref()) {
+        let section = std::time::Instant::now();
+        if let Err((stage, cause)) =
             assign_probe_groups(api, t, &cfg.as_server_groups, cfg.as_channel_group.as_ref()).await
-    {
-        let result = setup_failure_result(&case.name, stage, &cause);
-        cleanup_tail(manager, api, None, target.as_ref(), None).await;
-        return Ok(result);
+        {
+            perf.setup_ms += ProbeTimings::ms(section.elapsed());
+            let result = setup_failure_result(&case.name, stage, &cause);
+            cleanup_tail(manager, api, None, target.as_ref(), None, perf).await;
+            return Ok(result);
+        }
+        perf.setup_ms += ProbeTimings::ms(section.elapsed());
     }
 
     // Grupo scratch: crear con la admin (G5/G2 de la GuardedApi — el error
     // es el MISMO que vería `group_create`) y REGISTRARLO inmediatamente
     // para el cleanup/barrido. Fallo → fila setup (nada del actor que
     // limpiar; el target sí, si existía).
+    let section = std::time::Instant::now();
     let scratch = match &case.scratch_group {
         Some(cfg) => match create_scratch_group(api, &case.name, cfg).await {
             Ok(sgid) => {
@@ -592,23 +717,32 @@ pub async fn run_case<T: ServerApi + 'static>(
                 Some(sgid)
             }
             Err(cause) => {
+                perf.scratch_ms += ProbeTimings::ms(section.elapsed());
                 let result = setup_failure_result(&case.name, "create scratch group", &cause);
-                cleanup_tail(manager, api, None, target.as_ref(), None).await;
+                cleanup_tail(manager, api, None, target.as_ref(), None, perf).await;
                 return Ok(result);
             }
         },
         None => None,
     };
+    perf.scratch_ms += ProbeTimings::ms(section.elapsed());
 
     // Spawn del ACTOR (como hoy). Fallo real → limpiar TODO lo ya creado
     // (target + scratch) y propagar el Err: jamás queda nada sin limpiar.
+    // El wall COMPLETO del spawn (con el bloque de conexión y sus pausas
+    // dentro) es la fase `connect_ms`, EL sospechoso principal del plan
+    // (Fase 2 del plan de rendimiento).
+    let section = std::time::Instant::now();
     let probe = match manager.spawn(&scenario_suffix(&case.name)).await {
         Ok(probe) => probe,
         Err(cause) => {
-            cleanup_tail(manager, api, None, target.as_ref(), scratch).await;
+            perf.connect_ms = ProbeTimings::ms(section.elapsed());
+            cleanup_tail(manager, api, None, target.as_ref(), scratch, perf).await;
             return Err(cause);
         }
     };
+    perf.connect_ms = ProbeTimings::ms(section.elapsed());
+    perf.retries = u64::try_from(probe.connect_attempts).unwrap_or(u64::MAX);
 
     // Setup del actor + acciones EN SERIE + evaluación (run_spawned, 4.3).
     // El cldbid del TARGET y el sgid del scratch viajan al ctx: son los ids
@@ -621,6 +755,7 @@ pub async fn run_case<T: ServerApi + 'static>(
         &probe,
         target.as_ref().map(|t| t.cldbid),
         scratch,
+        perf,
     )
     .await;
 
@@ -628,7 +763,7 @@ pub async fn run_case<T: ServerApi + 'static>(
     // actor probe → target probe → grupo scratch. Un fallo REAL de cleanup
     // deja la entrada en registro/archivo para sweep_orphans (4.1) y se
     // reporta: jamás se traga en silencio.
-    cleanup_tail(manager, api, Some(&probe), target.as_ref(), scratch).await;
+    cleanup_tail(manager, api, Some(&probe), target.as_ref(), scratch, perf).await;
     Ok(result)
 }
 
@@ -641,13 +776,17 @@ const CONCURRENCY_CAUSE: &str = "EN: profile probe_concurrency must be >= 2 for 
 /// scratch (`servergroupdel force=1`). Jamás propaga error: cada fallo real
 /// se reporta por `tracing::error!` y queda registrado para `sweep_orphans`
 /// (probes y scratch — el sgid NO se da de baja si el borrado falló).
+/// Cronometra su wall completo en [`ProbeTimings::cleanup_ms`] (Fase 2 del
+/// plan de rendimiento; se llama UNA vez por caso).
 async fn cleanup_tail<T: ServerApi + 'static>(
     manager: &ProbeManager<T>,
     api: &GuardedApi<T>,
     actor: Option<&Probe>,
     target: Option<&Probe>,
     scratch: Option<u32>,
+    perf: &mut ProbeTimings,
 ) {
+    let section = std::time::Instant::now();
     let probes = [("actor", actor), ("target", target)];
     for (role, probe) in probes
         .into_iter()
@@ -688,6 +827,7 @@ async fn cleanup_tail<T: ServerApi + 'static>(
             }
         }
     }
+    perf.cleanup_ms = ProbeTimings::ms(section.elapsed());
 }
 
 /// Crea el grupo scratch del caso con la admin — el MISMO camino que
@@ -776,6 +916,12 @@ async fn assign_probe_groups<T: ServerApi + 'static>(
 /// al target y al scratch). El TARGET ya está spawnado con sus grupos: las
 /// acciones de rangos/permisos (Fase 2) actúan sobre SU cldbid y sobre el
 /// sgid del scratch, que llegan aquí para el [`ActionCtx`].
+/// Cronometra en [`ProbeTimings`] (Fase 2 del plan de rendimiento): la
+/// asignación del actor y el ctx van a `setup_ms`; la ejecución de las
+/// acciones, a `actions_ms`. Los 8 parámetros son la firma natural del
+/// cuerpo del caso (mismo patrón que la tool `conn` de bot-edicion), de ahí
+/// el allow de `too_many_arguments`.
+#[allow(clippy::too_many_arguments)]
 async fn run_spawned<T: ServerApi + 'static>(
     manager: &ProbeManager<T>,
     api: &GuardedApi<T>,
@@ -784,10 +930,13 @@ async fn run_spawned<T: ServerApi + 'static>(
     probe: &Probe,
     target_cldbid: Option<u32>,
     scratch_sgid: Option<u32>,
+    perf: &mut ProbeTimings,
 ) -> ScenarioResult {
     // 1) Grupos de server (G4 dentro: un protegido → ProbeError::Guard4 con
     //    mensaje explicativo → UNA fila fallida, NO un Err; el probe se
-    //    limpia igual en run_case) + grupo de canal opcional.
+    //    limpia igual en run_case) + grupo de canal opcional. Setup del caso
+    //    (se cronometra en ambos desenlaces).
+    let section = std::time::Instant::now();
     if let Err((stage, cause)) = assign_probe_groups(
         api,
         probe,
@@ -796,20 +945,30 @@ async fn run_spawned<T: ServerApi + 'static>(
     )
     .await
     {
+        perf.setup_ms += ProbeTimings::ms(section.elapsed());
         return setup_failure_result(&case.name, stage, &cause);
     }
+    perf.setup_ms += ProbeTimings::ms(section.elapsed());
 
     // 2) ActionCtx (el caller de run_action eres TÚ: ids resueltos aquí).
+    //    Lecturas de la admin (permission_list, channels, grupos, clientes):
+    //    también preparación del caso → setup_ms.
+    let section = std::time::Instant::now();
     let ctx = match build_ctx(manager, api, probe, target_cldbid, scratch_sgid).await {
         Ok(ctx) => ctx,
         Err(cause) => {
+            perf.setup_ms += ProbeTimings::ms(section.elapsed());
             return setup_failure_result(&case.name, "build action context", &cause.to_string());
         }
     };
+    perf.setup_ms += ProbeTimings::ms(section.elapsed());
 
     // 3) Acciones EN SERIE (la conexión del probe es serie, D8). run_action
     //    NUNCA falla: el Error del server es el veredicto. Un canal creado
     //    se sigue para el cleanup (deber documentado del caller de 4.2).
+    //    El bucle COMPLETO (veredicto + seguimiento del canal creado) es la
+    //    fase `actions_ms`.
+    let section = std::time::Instant::now();
     let mut outcomes = Vec::with_capacity(case.actions.len());
     for action in &case.actions {
         let outcome = run_action(probe, &ProbeAction::from(action.clone()), &ctx).await;
@@ -826,6 +985,7 @@ async fn run_spawned<T: ServerApi + 'static>(
         }
         outcomes.push(Some(outcome));
     }
+    perf.actions_ms = ProbeTimings::ms(section.elapsed());
 
     // 4) Evaluación PURA: veredictos + expectativas → tabla.
     evaluate(case, &outcomes, view)
@@ -1740,7 +1900,7 @@ mod tests {
     struct FailingFactory;
 
     impl crate::probe::manager::ProbeConnFactory for FailingFactory {
-        fn connect(&self, _nickname: &str) -> BoxFut<'_, Result<BedConnection, String>> {
+        fn connect(&self, _nickname: &str) -> BoxFut<'_, Result<(BedConnection, usize), String>> {
             Box::pin(async { Err("factory de test: sin conexiones".to_owned()) })
         }
     }
