@@ -16,8 +16,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BENCH_DIR="$ROOT/.bench-data"
 PROFILES_TOML="$BENCH_DIR/bot-edicion/profiles.toml"
-CSV="$BENCH_DIR/results.csv"
 LOG="$BENCH_DIR/matrix.log"
+# OJO: el CSV lo escribe el bin DENTRO del contenedor dev (repo = /work):
+# ruta RELATIVA al CWD del contenedor, no la absoluta del host.
+CSV=".bench-data/results.csv"
 DEV=(docker compose -f "$ROOT/dev.compose.yml" run --rm --no-deps dev)
 IDLE_SECS=15
 
