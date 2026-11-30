@@ -1,0 +1,15 @@
+ts_unix_ms,label,case,repeat,ok,http_status,wall_ms,resp_bytes
+1796009760282,validation-clean,b1_connect,1,true,200,1718,476
+1796009760282,validation-clean,b1_connect_cold,1,true,200,1724,3098
+1796009761914,validation-clean,b1_connect,2,true,200,1627,476
+1796009761914,validation-clean,b1_connect_cold,2,true,200,1632,3702
+1796009761917,validation-clean,b2,1,true,200,1,3168
+1796009761919,validation-clean,b2,2,true,200,1,3168
+1796009765401,validation-clean,b4,1,true,200,1749,1551
+1796009767150,validation-clean,b4,2,true,200,1749,1551
+1796009777656,validation-clean,b5,1,true,200,10505,511
+1796009788157,validation-clean,b5,2,true,200,10500,511
+1796009799629,validation-clean,b9,1,true,200,11471,3916
+1796009811056,validation-clean,b9,2,true,200,11425,3916
+1796009882711,validation-clean,b10,1,true,200,1654,3169
+1796009954367,validation-clean,b10,2,true,200,1655,3169
