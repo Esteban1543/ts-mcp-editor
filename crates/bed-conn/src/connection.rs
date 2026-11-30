@@ -1303,6 +1303,7 @@ impl Actor {
         let rate_wait_start = tokio::time::Instant::now();
         self.limiter.wait_for_slot().await;
         self.last_rate_wait = rate_wait_start.elapsed();
+        self.publish_recovered_rate();
         // Hallazgo 7 (pre-envolvente): si el PRÓXIMO código del fork
         // envolvería el u16, se salta ANTES un rango de códigos — el comando
         // real nunca correlaciona con los primeros códigos de la época nueva.
@@ -1532,6 +1533,7 @@ impl Actor {
         };
         for _ in 0..EPOCH_SKIP_CODES {
             self.limiter.wait_for_slot().await;
+            self.publish_recovered_rate();
             let out = out_command_from(&parsed);
             match out.send_with_result(con) {
                 // Se anota para no desincronizar la época; la respuesta se
@@ -1720,6 +1722,19 @@ impl Actor {
             rate = self.limiter.current_rate(),
             "flood: rate reducido a la mitad"
         );
+    }
+
+    /// Publica en `stats` el rate SI el limiter ACABA de subir un escalón de
+    /// recuperación (ver [`RateLimiter::take_recovered_rate`]): la
+    /// recuperación se evalúa dentro del limiter, que no ve los contadores,
+    /// así que los dos puntos de espera del actor (`exec_one` y
+    /// `burn_epoch_skip`) la republican al pasar por él — el espejo de lo que
+    /// hace `flood_noted` con cada bajada.
+    fn publish_recovered_rate(&mut self) {
+        if let Some(rate) = self.limiter.take_recovered_rate() {
+            self.stats.note_rate(rate);
+            debug!(rate, "rate recuperado: sube un escalón (30 s sin floods)");
+        }
     }
 
     /// Marca la fase como reconectando (si procede).

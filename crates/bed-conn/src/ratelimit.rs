@@ -1,7 +1,11 @@
 //! Rate limiter del actor de conexión (tarea 1.3).
 //!
 //! Token bucket (por defecto 4 comandos/s, capacidad = 1 s de comandos) que
-//! se reduce a la mitad cuando el servidor reporta flood (piso 1 comando/s).
+//! se reduce a la mitad cuando el servidor reporta flood (piso 1 comando/s)
+//! y RECUPERA el rate de forma gradual: tras [`RECOVERY_AFTER`] sin floods,
+//! cada reserva sube un escalón de 25 % del rate inicial (techo = rate
+//! inicial). Sin recuperación, una sesión larga con un flood quedaría
+//! clavada al piso para siempre.
 //! Lo consume la tarea interna de [`crate::connection`] para espaciar los
 //! `exec` en serie (decisión D8); Fase 2 (`LiveServerApi`) lo usa de forma
 //! indirecta y la CLI de Fase 1.6 puede leer [`RateLimiter::current_rate`]
@@ -12,7 +16,9 @@
 //! Todas las medidas de tiempo usan [`tokio::time::Instant`]. La lógica de
 //! decisión (cuánto esperar por el siguiente token) vive en el método privado
 //! [`RateLimiter::book_slot`], que acepta el instante como parámetro y se
-//! prueba de forma determinista con instantes sintéticos. Los tests de
+//! prueba de forma determinista con instantes sintéticos. Lo mismo aplica al
+//! reloj de recuperación: [`RateLimiter::notify_flood_at`] (privado) anota el
+//! flood con el instante dado en vez del reloj real. Los tests de
 //! pacing (`wait_for_slot`) usan tiempo REAL con cotas amplias porque la
 //! feature `test-util` de tokio (que habilita `#[tokio::test(start_paused =
 //! true)]` y el reloj en pausa) NO está activada en el `Cargo.toml` del
@@ -24,6 +30,16 @@ use std::time::Duration;
 /// 1 comando/s la conexión deja de ser útil para un editor.
 const MIN_RATE: f64 = 1.0;
 
+/// Tiempo SIN floods para empezar a recuperar el rate. Lo conservador de la
+/// recuperación es la ESPERA (30 s de silencio antes del primer escalón), no
+/// la velocidad del escalón: una vez vencido el plazo, cada llamada a
+/// `book_slot` (≈ un comando en producción) sube un escalón.
+const RECOVERY_AFTER: Duration = Duration::from_secs(30);
+
+/// Escalón de recuperación, como fracción del rate INICIAL (25 %): con el
+/// default de 4 comandos/s cada escalón sube 1 comando/s.
+const RECOVERY_STEP_FRACTION: f64 = 0.25;
+
 /// Token bucket con rate adaptativo.
 ///
 /// * **Capacidad** = 1 s de comandos al rate actual (la ráfaga inicial y la
@@ -34,18 +50,33 @@ const MIN_RATE: f64 = 1.0;
 ///   [`MIN_RATE`]) y cubo VACÍO, para forzar una pausa antes del siguiente
 ///   comando (un aviso de flood significa que la ventana del servidor ya
 ///   está caliente).
+/// * **Recuperación gradual**: tras [`RECOVERY_AFTER`] sin floods, cada
+///   reserva sube el rate un escalón de [`RECOVERY_STEP_FRACTION`] del rate
+///   INICIAL (techo = rate inicial), con el cubo SIN tocar. Siempre activa:
+///   el piso [`MIN_RATE`] y los 30 s de silencio previos la hacen
+///   conservadora.
 ///
 /// No es `Clone` ni `Send`-sincronizado a propósito: vive DENTRO de la tarea
 /// del actor y solo ella lo muta (D8: una cola, un limiter).
 pub struct RateLimiter {
     /// Tokens por segundo actuales (baja a la mitad con cada flood).
     rate: f64,
+    /// Rate INICIAL configurado (techo de la recuperación).
+    base_rate: f64,
     /// Capacidad del cubo (ráfaga máxima).
     capacity: f64,
     /// Tokens disponibles ahora.
     tokens: f64,
     /// Última recarga (para acreditar la fracción transcurrida).
     last: tokio::time::Instant,
+    /// Instante del ÚLTIMO flood (`None` = sin floods: nada que recuperar).
+    /// Solo lo escribe `notify_flood`: subir un escalón NO reinicia el reloj,
+    /// un flood sí (ver [`RateLimiter::maybe_recover`]).
+    last_flood: Option<tokio::time::Instant>,
+    /// Escalón de recuperación pendiente de publicar (ver
+    /// [`RateLimiter::take_recovered_rate`]): se fija en cada subida y lo
+    /// consume quien publica el rate; un flood lo anula.
+    recovered: Option<f64>,
 }
 
 impl RateLimiter {
@@ -58,9 +89,12 @@ impl RateLimiter {
         let rate = f64::from(cmds_per_sec).max(MIN_RATE);
         Self {
             rate,
+            base_rate: rate,
             capacity: rate,
             tokens: rate,
             last: tokio::time::Instant::now(),
+            last_flood: None,
+            recovered: None,
         }
     }
 
@@ -80,11 +114,34 @@ impl RateLimiter {
 
     /// El servidor reportó flood (o el llamador lo detecta por su cuenta,
     /// p. ej. Fase 4 con probes): rate a la mitad (piso 1/s), capacidad
-    /// ajustada al nuevo rate y cubo vacío.
+    /// ajustada al nuevo rate, cubo vacío y reloj de recuperación REINICIADO
+    /// (anota el instante en `last_flood` y anula un escalón pendiente de
+    /// publicar: la mitad del rate actual ya la publica el actor en
+    /// `flood_noted`).
     pub fn notify_flood(&mut self) {
+        self.notify_flood_at(tokio::time::Instant::now());
+    }
+
+    /// `notify_flood` con el instante EXPLÍCITO: mismo efecto, pero el flood
+    /// se anota en `last_flood` con el instante dado en vez del reloj real.
+    /// Privado: así los tests ejercitan el reloj de recuperación con
+    /// instantes sintéticos (mismo patrón que `book_slot`).
+    fn notify_flood_at(&mut self, now: tokio::time::Instant) {
         self.rate = (self.rate / 2.0).max(MIN_RATE);
         self.capacity = self.rate.max(1.0);
         self.tokens = 0.0;
+        self.last_flood = Some(now);
+        self.recovered = None;
+    }
+
+    /// Devuelve el rate SI la última reserva acaba de subir un escalón de
+    /// recuperación (UNA sola vez por escalón); `None` en cualquier otro
+    /// caso. El actor de conexión lo publica en `stats` porque la
+    /// recuperación se evalúa DENTRO del limiter, que no ve los contadores
+    /// (el espejo de lo que hace `flood_noted` con cada bajada).
+    #[must_use]
+    pub fn take_recovered_rate(&mut self) -> Option<f64> {
+        self.recovered.take()
     }
 
     /// Rate actual en comandos/s (para introspección/estado).
@@ -100,7 +157,12 @@ impl RateLimiter {
     /// reintenta). Privado, pero con el instante como parámetro para que los
     /// tests lo ejerzan con reloj sintético.
     fn book_slot(&mut self, now: tokio::time::Instant) -> Duration {
+        // La recarga va ANTES de la recuperación: el tiempo ya transcurrido
+        // se acredita a la tarifa VIEJA (conservador; con huecos ≥ 30 s el
+        // cubo satura en ambos casos) y el rate nuevo solo afecta al tiempo
+        // que queda por delante.
         self.refill(now);
+        self.maybe_recover(now);
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
             return Duration::ZERO;
@@ -108,6 +170,34 @@ impl RateLimiter {
         // Tokens que faltan para llegar a 1, en segundos.
         let missing = (1.0 - self.tokens) / self.rate;
         Duration::from_secs_f64(missing)
+    }
+
+    /// Recuperación gradual del rate (fase 5.B). Si ya pasó
+    /// [`RECOVERY_AFTER`] desde el ÚLTIMO flood y aún no se llegó al rate
+    /// inicial, sube UN escalón de [`RECOVERY_STEP_FRACTION`] del rate
+    /// inicial (techo = rate inicial) y ajusta la capacidad al nuevo rate.
+    /// El cubo NO se toca (ni tokens ni `last`).
+    ///
+    /// Sin floods no hay nada que recuperar (`last_flood` vacío) y subir un
+    /// escalón NO reinicia el reloj: vencido el plazo, la siguiente reserva
+    /// sube el siguiente escalón (un flood sí lo reinicia, ver
+    /// [`RateLimiter::notify_flood`]).
+    fn maybe_recover(&mut self, now: tokio::time::Instant) {
+        let Some(flood_at) = self.last_flood else {
+            return;
+        };
+        // Saturante: un `now` anterior al flood (tests) no recupera nada.
+        if now.saturating_duration_since(flood_at) < RECOVERY_AFTER {
+            return;
+        }
+        if self.rate >= self.base_rate {
+            return;
+        }
+        let new_rate = (self.rate + RECOVERY_STEP_FRACTION * self.base_rate).min(self.base_rate);
+        self.rate = new_rate;
+        // capacity = rate, como en notify_flood.
+        self.capacity = new_rate;
+        self.recovered = Some(new_rate);
     }
 
     /// Acredita los tokens proporcionales al tiempo transcurrido desde la
@@ -187,6 +277,94 @@ mod tests {
         // del reloj entre la construcción y la consulta.
         let t = rl.last;
         assert_eq!(rl.book_slot(t), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn recuperacion_sin_floods_no_hace_nada() {
+        // Arranque limpio: sin floods no hay nada que recuperar, ni aunque
+        // pase una hora.
+        let mut rl = RateLimiter::new(4);
+        let t0 = tokio::time::Instant::now();
+        rl.book_slot(t0 + Duration::from_secs(3600));
+        assert_eq!(rl.current_rate(), 4.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+    }
+
+    #[test]
+    fn recuperacion_gradual_por_llamada_hasta_el_techo() {
+        // Escalón elegido: 25 % del rate INICIAL por cada `book_slot` que
+        // encuentre los 30 s vencidos (con base 4/s: 1 → 2 → 3 → 4), SIN
+        // reiniciar el reloj entre escalones; solo un flood lo reinicia.
+        let mut rl = RateLimiter::new(4);
+        let t0 = tokio::time::Instant::now();
+        rl.notify_flood_at(t0); // 4 → 2
+        rl.notify_flood_at(t0); // 2 → 1
+        rl.notify_flood_at(t0); // piso 1/s, cubo vacío
+        assert_eq!(rl.current_rate(), 1.0);
+        assert_eq!(rl.capacity, 1.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+
+        // Antes de los 30 s no sube nada (y hay token: el cubo se recargó
+        // durante el silencio).
+        let t29 = t0 + Duration::from_secs(29);
+        assert_eq!(rl.book_slot(t29), Duration::ZERO);
+        assert_eq!(rl.current_rate(), 1.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+
+        // A los 30 s exactos, cada `book_slot` sube un escalón y ajusta la
+        // capacidad al nuevo rate; el cubo no se toca.
+        let t30 = t0 + Duration::from_secs(30);
+        assert_eq!(rl.book_slot(t30), Duration::ZERO); // 1 s × 1/s = 1 token
+        assert_eq!(rl.current_rate(), 2.0); // 1 + 0.25·4
+        assert_eq!(rl.capacity, 2.0);
+        assert_eq!(rl.take_recovered_rate(), Some(2.0));
+        assert_eq!(rl.take_recovered_rate(), None, "una sola vez por escalón");
+
+        rl.book_slot(t30);
+        assert_eq!(rl.current_rate(), 3.0);
+        rl.book_slot(t30);
+        assert_eq!(rl.current_rate(), 4.0);
+        assert_eq!(rl.capacity, 4.0);
+        assert_eq!(rl.take_recovered_rate(), Some(4.0));
+
+        // Techo: nunca supera el rate inicial y ya no hay nada que publicar.
+        // Los escalones consumieron los tokens: el próximo llega a 1/4 s.
+        assert_eq!(rl.book_slot(t30), Duration::from_millis(250));
+        assert_eq!(rl.current_rate(), 4.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+    }
+
+    #[test]
+    fn flood_durante_la_recuperacion_divide_y_reinicia_el_reloj() {
+        let mut rl = RateLimiter::new(8);
+        let t0 = tokio::time::Instant::now();
+        rl.notify_flood_at(t0); // 8 → 4
+        rl.notify_flood_at(t0); // 4 → 2
+        // A los 30 s sube el primer escalón (escogido: 25 % de 8 = +2).
+        let t30 = t0 + Duration::from_secs(30);
+        rl.book_slot(t30);
+        assert_eq!(rl.current_rate(), 4.0);
+        assert_eq!(rl.take_recovered_rate(), Some(4.0));
+
+        // Flood DURANTE la recuperación: divide desde donde esté (4 → 2),
+        // reinicia el reloj y anula un escalón pendiente de publicar.
+        rl.notify_flood_at(t30);
+        assert_eq!(rl.current_rate(), 2.0);
+        assert_eq!(
+            rl.take_recovered_rate(),
+            None,
+            "el flood anula lo pendiente"
+        );
+
+        // Reloj reiniciado: a +29 s del NUEVO flood no sube.
+        rl.book_slot(t30 + Duration::from_secs(29));
+        assert_eq!(rl.current_rate(), 2.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+
+        // A +30 s del nuevo flood vuelve a subir (2 → 4 con base 8).
+        rl.book_slot(t30 + Duration::from_secs(30));
+        assert_eq!(rl.current_rate(), 4.0);
+        assert_eq!(rl.take_recovered_rate(), Some(4.0));
     }
 
     #[tokio::test]
