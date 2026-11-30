@@ -36,18 +36,20 @@
 //! # Errores NUNCA tiran la corrida
 //!
 //! Un error de tool (`isError: true`), un HTTP distinto de 200 o un fallo
-//! de transporte se registran como `ok=false` CON su `wall_ms` (el setup
-//! fallido de b7/b8/b11/b12 sólo marca la fila, no pánicos).
+//! de transporte se registran como `ok=false` CON su `wall_ms` y los
+//! primeros 120 caracteres del texto de error en la columna `err` (el
+//! setup fallido de b7/b8/b11/b12 sólo marca la fila, no pánicos).
 //!
 //! # Uso
 //!
 //! ```text
 //! cargo run -p perf-lab --bin bench -- --cases quick --label rate4-lat0-sizeM
 //! cargo run -p perf-lab --bin bench -- --cases full --probes --repeats 3
+//! cargo run -p perf-lab --bin bench -- --cases fullv2 --label lane-minimal
 //! ```
 
 use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -70,8 +72,19 @@ const DEFAULT_IDLE_SECS: u64 = 60;
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
 /// Plazo de escritura por petición.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Cabecera del CSV (columnas del brief, en orden).
-const CSV_HEADER: &str = "ts_unix_ms,label,case,repeat,ok,http_status,wall_ms,resp_bytes";
+/// Plazo de ESTABLECIMIENTO de la conexión TCP (MAJOR 2 de la revisión de
+/// LAB): `TcpStream::connect` sin timeout puede colgar la corrida minutos
+/// si el host no acepta; 15 s holgados para un MCP local/en-LAN.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Cabecera del CSV (columnas del brief + `lane`/`client`/`err` añadidas
+/// AL FINAL: los readers por nombre siguen funcionando con los CSV viejos,
+/// que mantienen su cabecera original porque el fichero se ACUMULA).
+const CSV_HEADER: &str =
+    "ts_unix_ms,label,case,repeat,ok,http_status,wall_ms,resp_bytes,lane,client,err";
+/// Caracteres máximo del texto de error registrado en la columna `err`.
+const ERR_MAX_CHARS: usize = 120;
+/// Ráfaga de flood de b19: `channel_get` SEGUIDOS sobre canales distintos.
+const FLOOD_BURST_CALLS: usize = 20;
 
 /// Set `quick` (default del `--cases`).
 const QUICK_CASES: &[&str] = &["b2", "b3", "b4", "b5", "b6"];
@@ -79,11 +92,17 @@ const QUICK_CASES: &[&str] = &["b2", "b3", "b4", "b5", "b6"];
 const FULL_CASES: &[&str] = &[
     "b1", "b2", "b3", "b4", "b5", "b6", "b6b", "b7", "b8", "b9", "b10",
 ];
+/// Set `fullv2` = `full` + las medidas de la Fase 0 v2 (`perm_set_multi`,
+/// group_delete, perm_remove, token_delete, server_edit). b18 (restore
+/// REAL, muta snapshots) y b19 (ráfaga de flood) quedan FUERA: sólo
+/// explícitos en `--cases`.
+const FULLV2_CASES: &[&str] = &["b13", "b14", "b15", "b16", "b17"];
 /// Casos de probes (`--probes`).
 const PROBE_CASES: &[&str] = &["b11", "b12"];
 /// Todos los casos válidos.
 const ALL_CASES: &[&str] = &[
-    "b1", "b2", "b3", "b4", "b5", "b6", "b6b", "b7", "b8", "b9", "b10", "b11", "b12",
+    "b1", "b2", "b3", "b4", "b5", "b6", "b6b", "b7", "b8", "b9", "b10", "b11", "b12", "b13",
+    "b13s", "b13l", "b14", "b14c", "b15", "b16", "b17", "b18", "b19",
 ];
 /// Casos "warm": lectura barata del Book; 1 llamada de calentamiento SIN
 /// registrar antes del primer repeat (b2 lo pide el brief; b3/b4 son el
@@ -110,7 +129,7 @@ struct Args {
 }
 
 const BENCH_USAGE: &str = "uso: bench [--url <mcp>] [--token <bearer>|env BOT_EDICION_HTTP_TOKEN] \
-     [--cases quick|full|b2,b3,…] [--probes] [--repeats <n>] [--label <texto>] \
+     [--cases quick|full|fullv2|b2,b3,…] [--probes] [--repeats <n>] [--label <texto>] \
      [--out <csv>] [--idle-secs <n>] [--host-teaspeak <host>]";
 
 impl Args {
@@ -170,12 +189,18 @@ impl Args {
     }
 }
 
-/// Resuelve `--cases` (`quick`/`full`/lista) + `--probes` → lista de casos
-/// en orden, validada. `--probes` AÑADE b11/b12 si no estaban.
+/// Resuelve `--cases` (`quick`/`full`/`fullv2`/lista) + `--probes` →
+/// lista de casos en orden, validada. `--probes` AÑADE b11/b12 si no
+/// estaban.
 fn resolve_cases(spec: &str, probes: bool) -> Result<Vec<String>, String> {
     let mut cases: Vec<String> = match spec.trim() {
         "quick" => QUICK_CASES.iter().map(|s| (*s).to_owned()).collect(),
         "full" => FULL_CASES.iter().map(|s| (*s).to_owned()).collect(),
+        "fullv2" => FULL_CASES
+            .iter()
+            .chain(FULLV2_CASES.iter())
+            .map(|s| (*s).to_owned())
+            .collect(),
         lista => {
             let mut out = Vec::new();
             for name in lista.split(',') {
@@ -186,7 +211,7 @@ fn resolve_cases(spec: &str, probes: bool) -> Result<Vec<String>, String> {
                 if !ALL_CASES.contains(&name) {
                     return Err(format!(
                         "caso desconocido {name:?}: válidos {ALL_CASES:?} \
-                         (o los sets quick|full)"
+                         (o los sets quick|full|fullv2)"
                     ));
                 }
                 if !out.iter().any(|c| c == name) {
@@ -367,6 +392,38 @@ struct ToolReply {
     error: Option<String>,
 }
 
+/// Conexión TCP con PLAZO de establecimiento ([`CONNECT_TIMEOUT`]):
+/// `TcpStream::connect` sin timeout puede colgar la corrida minutos si el
+/// host no acepta la conexión. EN: resolve with `ToSocketAddrs` and try
+/// every address with `TcpStream::connect_timeout` (IPv4/IPv6 literals
+/// included). ES: resuelve con `ToSocketAddrs` y prueba cada dirección con
+/// `TcpStream::connect_timeout`.
+///
+/// # Errors
+///
+/// `Err` si la resolución no da direcciones o todas fallan dentro del
+/// plazo (el último error de E/S viaja en el mensaje).
+fn connect_with_timeout(host: &str, port: u16) -> Result<TcpStream, String> {
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("resolver {host}:{port}: {e}"))?
+        .collect();
+    let mut last: Option<std::io::Error> = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(format!(
+        "connect {host}:{port}: {}",
+        last.map_or_else(
+            || "sin direcciones tras resolver".to_owned(),
+            |e| e.to_string()
+        )
+    ))
+}
+
 impl McpHttp {
     /// A partir de `http://host:port/path` (grafías laxas aceptadas).
     fn from_url(url: &str, token: Option<String>) -> Self {
@@ -399,8 +456,7 @@ impl McpHttp {
 
     /// UNA petición POST (conexión TCP nueva, `Connection: close`).
     fn post(&mut self, body: &str) -> Result<HttpReply, String> {
-        let mut stream = TcpStream::connect((self.host.as_str(), self.port))
-            .map_err(|_| format!("connect {}:{}", self.host, self.port))?;
+        let mut stream = connect_with_timeout(&self.host, self.port)?;
         stream
             .set_read_timeout(Some(READ_TIMEOUT))
             .map_err(|e| e.to_string())?;
@@ -601,7 +657,9 @@ impl McpHttp {
 // Filas de resultados y CSV
 // ============================================================================
 
-/// UNA fila del CSV (brief: columnas en este orden exacto).
+/// UNA fila del CSV (columnas del brief + `lane`/`client`/`err` añadidas
+/// AL FINAL: cabecera retrocompatible con los CSV viejos, que siguen
+/// siendo legibles por nombre).
 #[derive(Debug, Clone)]
 struct Row {
     ts_unix_ms: u64,
@@ -612,6 +670,14 @@ struct Row {
     http_status: u16,
     wall_ms: u64,
     resp_bytes: usize,
+    /// Carril del orquestador (env `LANE`; cadena vacía si no está).
+    lane: String,
+    /// Hostname corto del contenedor que midió (`hostname -s` portable,
+    /// para distinguir carriles en un CSV acumulado).
+    client: String,
+    /// Primeros [`ERR_MAX_CHARS`] caracteres del texto de error
+    /// ("" si la fila fue ok).
+    err: String,
 }
 
 /// Escapa UN campo CSV (comillas si lleva coma, comillas o saltos; las
@@ -624,11 +690,53 @@ fn csv_escape(field: &str) -> String {
     }
 }
 
+/// Recorta el texto de error a [`ERR_MAX_CHARS`] caracteres (respetando
+/// límites de `char`: nunca parte un multibyte por la mitad).
+fn clip_err(text: &str) -> String {
+    text.chars().take(ERR_MAX_CHARS).collect()
+}
+
+/// Primer error no vacío de VARIAS llamadas ("" si todas fueron ok): para
+/// las filas combinadas (b1_connect_cold, b6b, b19) se registra el fallo
+/// que antes se perdía.
+fn first_error<'a>(replies: impl IntoIterator<Item = &'a ToolReply>) -> String {
+    replies
+        .into_iter()
+        .find_map(|reply| reply.error.as_deref())
+        .map(clip_err)
+        .unwrap_or_default()
+}
+
+/// Valor de la columna `lane`: env `LANE` ("" si no está).
+fn lane_from_env() -> String {
+    std::env::var("LANE").unwrap_or_default()
+}
+
+/// Valor de la columna `client`: hostname corto del contenedor (equivalente
+/// portable de `hostname -s` sin dependencias nuevas): env `HOSTNAME` o
+/// `/etc/hostname`, recortado y sin dominio; "" si nada está disponible.
+fn short_hostname() -> String {
+    let from_env = std::env::var("HOSTNAME").ok();
+    let from_file = std::fs::read_to_string("/etc/hostname").ok();
+    from_env
+        .or(from_file)
+        .and_then(|host| short_of(&host))
+        .unwrap_or_default()
+}
+
+/// Parte corta de un hostname: recorta espacios y el dominio
+/// (`mcp-lane-1.red.local` → `mcp-lane-1`); `None` si queda vacío.
+fn short_of(host: &str) -> Option<String> {
+    let host = host.trim();
+    let short = host.split('.').next().unwrap_or(host);
+    (!short.is_empty()).then(|| short.to_owned())
+}
+
 impl Row {
     /// Línea CSV (sin `\n` final).
     fn to_csv(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             self.ts_unix_ms,
             csv_escape(&self.label),
             csv_escape(&self.case),
@@ -636,7 +744,10 @@ impl Row {
             if self.ok { "true" } else { "false" },
             self.http_status,
             self.wall_ms,
-            self.resp_bytes
+            self.resp_bytes,
+            csv_escape(&self.lane),
+            csv_escape(&self.client),
+            csv_escape(&self.err)
         )
     }
 }
@@ -755,14 +866,23 @@ struct Bench {
     repeats: usize,
     idle_secs: u64,
     host_teaspeak: String,
+    /// Columna `lane` de cada fila (env `LANE`).
+    lane: String,
+    /// Columna `client` de cada fila (hostname corto).
+    client: String,
     rows: Vec<Row>,
-    /// Contador global para nombres `[mcp-test] bench-del-<n>` únicos por
-    /// setup de b8 (evita colisiones si un delete medido falló).
+    /// Contador global para nombres desechables únicos por corrida
+    /// (`[mcp-test] bench-del-<n>` de b8, `bench-delgrp-<n>`/
+    /// `bench-delgrpc-<n>` de b14; evita colisiones si un delete medido
+    /// falló).
     del_counter: usize,
 }
 
 impl Bench {
     /// Registra UNA fila.
+    // Los 7 parámetros son exactamente los campos medibles de la fila
+    // (lane/client vienen del estado): explícito > struct ad-hoc.
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         case: &str,
@@ -771,6 +891,7 @@ impl Bench {
         status: u16,
         wall: Duration,
         resp_bytes: usize,
+        err: &str,
     ) {
         self.rows.push(Row {
             ts_unix_ms: now_unix_ms(),
@@ -781,7 +902,40 @@ impl Bench {
             http_status: status,
             wall_ms: millis(wall),
             resp_bytes,
+            lane: self.lane.clone(),
+            client: self.client.clone(),
+            err: err.to_owned(),
         });
+    }
+
+    /// Registra UNA fila desde un `ToolReply` (ok/status/wall/bytes y el
+    /// texto de error recortado).
+    fn record_reply(&mut self, case: &str, repeat: usize, reply: &ToolReply) {
+        self.record(
+            case,
+            repeat,
+            reply.ok,
+            reply.status,
+            reply.wall,
+            reply.resp_bytes,
+            &reply.error.as_deref().map(clip_err).unwrap_or_default(),
+        );
+    }
+
+    /// Patrón de los casos setup+medido (b7/b15/b18): la fila refleja
+    /// AMBAS llamadas (ok conjunto), las métricas del MEDIDO y el primer
+    /// error disponible (el del setup si falló, si no el del medido).
+    fn record_pair(&mut self, case: &str, repeat: usize, setup: &ToolReply, measured: &ToolReply) {
+        let err = first_error([setup, measured]);
+        self.record(
+            case,
+            repeat,
+            setup.ok && measured.ok,
+            measured.status,
+            measured.wall,
+            measured.resp_bytes,
+            &err,
+        );
     }
 
     /// Llama una tool SOLO por su resultado estructurado (descubrimientos,
@@ -831,6 +985,48 @@ impl Bench {
         )
     }
 
+    /// Hasta `limit` grupos `[mcp-test] bench-grp-*` por id; sin datos
+    /// sembrados, los nombres canónicos (patrón de case_b6b: las llamadas
+    /// fallarán con isError → ok=false, sin pánico).
+    fn bench_groups_or_canonical(&mut self, limit: usize) -> Vec<String> {
+        let mut groups = self.discover_bench_groups(limit).unwrap_or_default();
+        if groups.is_empty() {
+            groups = (1..=limit).map(|n| format!("{PREFIX}grp-{n:02}")).collect();
+        }
+        groups
+    }
+
+    /// Hasta `limit` canales `[mcp-test] bench-ch-*` por cid, como ruta o
+    /// nombre (para b19; incluye los `-sub-`: sirven igual para la ráfaga).
+    /// Vacío si el channel_list falla (el caso cae a los nombres canónicos).
+    fn discover_bench_channels(&mut self, limit: usize) -> Vec<String> {
+        let channels = self
+            .tool_json("channel_list", &json!({}))
+            .and_then(|v| v.get("channels").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        let mut bench: Vec<(u64, String)> = channels
+            .iter()
+            .filter_map(|c| {
+                let name = c.get("name").and_then(Value::as_str)?;
+                if !name.starts_with(&format!("{PREFIX}ch-")) {
+                    return None;
+                }
+                let target = c
+                    .get("path")
+                    .or_else(|| c.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)?;
+                Some((c.get("cid").and_then(Value::as_u64).unwrap_or(0), target))
+            })
+            .collect();
+        bench.sort_by_key(|(cid, _)| *cid);
+        bench
+            .into_iter()
+            .take(limit)
+            .map(|(_, target)| target)
+            .collect()
+    }
+
     /// Ruta del canal por defecto (`default_channel: true`) para b11.
     fn discover_default_channel(&mut self) -> Option<String> {
         let channels = self
@@ -857,14 +1053,7 @@ impl Bench {
         }
         for repeat in 1..=self.repeats {
             let reply = self.mcp.call_tool(tool, &args);
-            self.record(
-                case,
-                repeat,
-                reply.ok,
-                reply.status,
-                reply.wall,
-                reply.resp_bytes,
-            );
+            self.record_reply(case, repeat, &reply);
         }
     }
 
@@ -893,19 +1082,23 @@ impl Bench {
                 connect.status,
                 connect_wall,
                 connect.resp_bytes,
+                &connect.error.as_deref().map(clip_err).unwrap_or_default(),
             );
-            self.record("b1_connect_cold", repeat, ok, status, total, resp_total);
+            self.record(
+                "b1_connect_cold",
+                repeat,
+                ok,
+                status,
+                total,
+                resp_total,
+                &first_error(all),
+            );
         }
     }
 
     /// b6b: 14 perm_set (uno por grupo), UNA fila con el wall TOTAL.
     fn case_b6b(&mut self) {
-        let mut groups = self.discover_bench_groups(14).unwrap_or_default();
-        if groups.is_empty() {
-            // Sin datos sembrados: los nombres canónicos (las llamadas
-            // fallarán con isError → ok=false, sin pánico).
-            groups = (1..=14).map(|n| format!("{PREFIX}grp-{n:02}")).collect();
-        }
+        let groups = self.bench_groups_or_canonical(14);
         for repeat in 1..=self.repeats {
             let t0 = Instant::now();
             let mut replies = Vec::with_capacity(groups.len());
@@ -924,12 +1117,29 @@ impl Bench {
             let ok = replies.iter().all(|r| r.ok);
             let status = combined_status(replies.iter());
             let resp: usize = replies.iter().map(|r| r.resp_bytes).sum();
-            self.record("b6b", repeat, ok, status, total, resp);
+            let err = first_error(replies.iter());
+            self.record("b6b", repeat, ok, status, total, resp, &err);
         }
     }
 
     /// b7: setup NO registrado (group_add_client re-agrega) + MEDIDO
     /// group_remove_client.
+    ///
+    /// HIPÓTESIS del fallo histórico de rep1 (matriz rate4-lat0: ok=false
+    /// en b7 rep1 de sizeM y sizeL, reps 2-3 ok en las MISMAS condiciones):
+    /// el seed deja a `bench-user-001` YA MIEMBRO de `bench-grp-02`
+    /// (seed.rs `memberships_for(1, groups, per_client)` asigna
+    /// `groups[(1+k) % g]` → grp-02, grp-03, … con per_client 2 y 3), y el
+    /// TeaSpeak REAL responde con error a un `servergroupaddclient`
+    /// duplicado — el fake, en cambio, es idempotente (`if !contains
+    /// { push }`, sin error). Entonces rep1 = setup fallido → ok=false
+    /// (el remove medido sí funciona); el remove de rep1 deja al usuario
+    /// FUERA del grupo, así que reps 2-3 = add ok + remove ok → true. Es
+    /// el único patrón que explica «falla exactamente rep1 y sólo en b7»:
+    /// no hay warm-up de b7 (no está en WARM_CASES) ni rate nuevo en rep1
+    /// (b6b, justo antes, ya mandó 14 llamadas seguidas con éxito). La
+    /// columna `err` nueva confirma/descarta esto en la próxima corrida
+    /// sin tocar el caso.
     fn case_b7(&mut self) {
         let group = format!("{PREFIX}grp-02");
         let client = format!("{PREFIX}user-001");
@@ -942,16 +1152,7 @@ impl Bench {
                 "group_remove_client",
                 &json!({"client": client.clone(), "group": group.clone()}),
             );
-            // Setup fallido (falta el dato sembrado) → ok=false, wall del
-            // medido registrado igualmente.
-            self.record(
-                "b7",
-                repeat,
-                setup.ok && measured.ok,
-                measured.status,
-                measured.wall,
-                measured.resp_bytes,
-            );
+            self.record_pair("b7", repeat, &setup, &measured);
         }
     }
 
@@ -964,12 +1165,11 @@ impl Bench {
             // sufijo `ch-` del PREFIX: aquí se compone a mano). El contador
             // es global por corrida para no chocar con deletes fallidos.
             let name = format!("[mcp-test] bench-del-{}", self.del_counter);
-            let mut setup_ok = true;
             let main = self.mcp.call_tool(
                 "channel_create",
                 &json!({"name": name.clone(), "permanent": true}),
             );
-            setup_ok &= main.ok;
+            let mut setup = vec![main];
             for k in 1..=3 {
                 let sub = self.mcp.call_tool(
                     "channel_create",
@@ -979,19 +1179,22 @@ impl Bench {
                         "permanent": true
                     }),
                 );
-                setup_ok &= sub.ok;
+                setup.push(sub);
             }
             let measured = self.mcp.call_tool(
                 "channel_delete",
                 &json!({"channel": name.clone(), "force": true}),
             );
+            let ok = setup.iter().all(|r| r.ok) && measured.ok;
+            let err = first_error(setup.iter().chain(std::iter::once(&measured)));
             self.record(
                 "b8",
                 repeat,
-                setup_ok && measured.ok,
+                ok,
                 measured.status,
                 measured.wall,
                 measured.resp_bytes,
+                &err,
             );
         }
     }
@@ -1002,14 +1205,7 @@ impl Bench {
         for repeat in 1..=self.repeats {
             std::thread::sleep(Duration::from_secs(self.idle_secs.saturating_add(10)));
             let reply = self.mcp.call_tool("channel_list", &json!({}));
-            self.record(
-                "b10",
-                repeat,
-                reply.ok,
-                reply.status,
-                reply.wall,
-                reply.resp_bytes,
-            );
+            self.record_reply("b10", repeat, &reply);
         }
     }
 
@@ -1028,14 +1224,7 @@ impl Bench {
         });
         for repeat in 1..=self.repeats {
             let reply = self.mcp.call_tool("probe_run", &args);
-            self.record(
-                "b11",
-                repeat,
-                reply.ok,
-                reply.status,
-                reply.wall,
-                reply.resp_bytes,
-            );
+            self.record_reply("b11", repeat, &reply);
         }
     }
 
@@ -1056,14 +1245,238 @@ impl Bench {
         });
         for repeat in 1..=self.repeats {
             let reply = self.mcp.call_tool("probe_run", &args);
-            self.record(
-                "b12",
-                repeat,
-                reply.ok,
-                reply.status,
-                reply.wall,
-                reply.resp_bytes,
+            self.record_reply("b12", repeat, &reply);
+        }
+    }
+
+    /// b13/b13s/b13l: UNA llamada `perm_set_multi` con N entradas (una por
+    /// grupo `[mcp-test] bench-grp-*`, descubiertos como en b6b):
+    /// b13 = 14 fijo · b13s = 1 · b13l = todos los disponibles hasta 100.
+    /// EN: ONE measured POST regardless of N — that is the whole point of
+    /// the batch tool; wall per CALL + resp_bytes.
+    /// ES: un ÚNICO POST medido sea cual sea N — ése es el punto del lote;
+    /// wall por LLAMADA + resp_bytes. Si hay menos grupos de los pedidos
+    /// (b13l) se mandan los disponibles y se anota por stdout.
+    fn case_b13(&mut self, case: &'static str, wanted: usize) {
+        let groups = self.bench_groups_or_canonical(wanted);
+        if groups.len() < wanted {
+            eprintln!(
+                "bench: {case}: {} entradas (pedidas {wanted}; se mandan las disponibles)",
+                groups.len()
             );
+        }
+        let entries: Vec<Value> = groups
+            .iter()
+            .map(|group| {
+                json!({
+                    "target_type": "server_group",
+                    "group": group,
+                    "perms": [{"name": "i_channel_join_power", "value": 10}]
+                })
+            })
+            .collect();
+        let args = json!({"entries": entries});
+        for repeat in 1..=self.repeats {
+            let reply = self.mcp.call_tool("perm_set_multi", &args);
+            self.record_reply(case, repeat, &reply);
+        }
+    }
+
+    /// b14/b14c: setup NO registrado (group_create normal + UN permiso
+    /// asignado) + MEDIDO group_delete con force=false. b14 = grupo de
+    /// SERVIDOR, b14c = grupo de CANAL.
+    ///
+    /// EN: the destructive delete is ONE measured call; the throwaway
+    /// group (and its perm) is priced OUTSIDE the measured window.
+    /// ES: el borrado destructivo es UNA llamada medida; el grupo
+    /// desechable (y su permiso) se paga FUERA de la ventana medida.
+    fn case_b14(&mut self, case: &'static str, kind: &'static str) {
+        let target_type = format!("{kind}_group"); // "server_group" | "channel_group"
+        for repeat in 1..=self.repeats {
+            self.del_counter += 1;
+            let infix = if kind == "server" {
+                "delgrp"
+            } else {
+                "delgrpc"
+            };
+            let name = format!("[mcp-test] bench-{infix}-{}", self.del_counter);
+            let create = self.mcp.call_tool(
+                "group_create",
+                &json!({"kind": kind, "name": name.clone(), "type_": 1}),
+            );
+            let perm = if create.ok {
+                self.mcp.call_tool(
+                    "perm_set",
+                    &json!({
+                        "target_type": target_type.clone(),
+                        "group": name.clone(),
+                        "perms": [{"name": "i_channel_join_power", "value": 10}]
+                    }),
+                )
+            } else {
+                // El create falló: no insistir con el perm_set (la fila
+                // sale fallida igualmente y el err explica el create).
+                create.clone()
+            };
+            let measured = self.mcp.call_tool(
+                "group_delete",
+                &json!({"group": name, "kind": kind, "force": false}),
+            );
+            let ok = create.ok && perm.ok && measured.ok;
+            let err = first_error([&create, &perm, &measured]);
+            self.record(
+                case,
+                repeat,
+                ok,
+                measured.status,
+                measured.wall,
+                measured.resp_bytes,
+                &err,
+            );
+        }
+    }
+
+    /// b15: setup NO registrado (perm_set de `i_channel_join_power` sobre
+    /// `bench-grp-02`) + MEDIDO perm_remove del mismo permiso sobre el
+    /// mismo destino.
+    fn case_b15(&mut self) {
+        let group = format!("{PREFIX}grp-02");
+        for repeat in 1..=self.repeats {
+            let setup = self.mcp.call_tool(
+                "perm_set",
+                &json!({
+                    "target_type": "server_group",
+                    "group": group.clone(),
+                    "perms": [{"name": "i_channel_join_power", "value": 10}]
+                }),
+            );
+            let measured = self.mcp.call_tool(
+                "perm_remove",
+                &json!({
+                    "target_type": "server_group",
+                    "group": group,
+                    "names": ["i_channel_join_power"]
+                }),
+            );
+            self.record_pair("b15", repeat, &setup, &measured);
+        }
+    }
+
+    /// b16: setup NO registrado (token_create de una privilege key sobre
+    /// `bench-grp-01` — G2 sólo protege los Server Admin y el sembrado NO
+    /// lo es) + MEDIDO token_delete con el valor `token` devuelto.
+    fn case_b16(&mut self) {
+        let group = format!("{PREFIX}grp-01");
+        for repeat in 1..=self.repeats {
+            let setup = self.mcp.call_tool(
+                "token_create",
+                &json!({"kind": "server", "group": group.clone(), "description": "bench"}),
+            );
+            let token = setup
+                .result
+                .as_ref()
+                .and_then(|r| r.get("token"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let Some(token) = token else {
+                // Sin `token` en la respuesta no hay nada que borrar: fila
+                // fallida con las métricas del setup y el porqué en `err`.
+                let err = setup
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "token_create no devolvió el campo token".to_owned());
+                self.record(
+                    "b16",
+                    repeat,
+                    false,
+                    setup.status,
+                    setup.wall,
+                    setup.resp_bytes,
+                    &clip_err(&err),
+                );
+                continue;
+            };
+            let measured = self.mcp.call_tool("token_delete", &json!({"token": token}));
+            self.record_pair("b16", repeat, &setup, &measured);
+        }
+    }
+
+    /// b17: MEDIDO server_edit de una clave inofensiva (el banner del
+    /// host). DESTRUCTIVA con pre-snapshot automático del server: una
+    /// llamada por repeat, sin setup.
+    fn case_b17(&mut self) {
+        let args = json!({"settings": {"virtualserver_hostbanner_url": "bench"}});
+        for repeat in 1..=self.repeats {
+            let reply = self.mcp.call_tool("server_edit", &args);
+            self.record_reply("b17", repeat, &reply);
+        }
+    }
+
+    /// b18: setup NO registrado = group_remove_client (DESTRUCTIVA: si el
+    /// server corre `BOT_EDICION_PRESNAPSHOT=minimal` deja un auto-
+    /// snapshot PARCIAL; si corre `full` el restore funciona igual) +
+    /// MEDIDO snapshot_restore del snapshot `latest` SIN dry_run.
+    ///
+    /// SOLO EXPLÍCITO (nunca en quick/full/fullv2): el restore REAL puede
+    /// devolver el server a un estado previo (borra lo que no esté en el
+    /// snapshot salvo el canal por defecto). El nombre del auto-snapshot
+    /// escrito por el setup (campo `auto_snapshot` de la respuesta) se
+    /// imprime por stdout si viene.
+    fn case_b18(&mut self) {
+        let group = format!("{PREFIX}grp-02");
+        let client = format!("{PREFIX}user-001");
+        for repeat in 1..=self.repeats {
+            let setup = self.mcp.call_tool(
+                "group_remove_client",
+                &json!({"client": client.clone(), "group": group.clone()}),
+            );
+            let measured = self.mcp.call_tool(
+                "snapshot_restore",
+                &json!({"snapshot": "latest", "dry_run": false, "lang": "en"}),
+            );
+            if let Some(auto) = measured
+                .result
+                .as_ref()
+                .and_then(|r| r.get("auto_snapshot"))
+                .and_then(Value::as_str)
+            {
+                println!("bench: b18 rep{repeat}: auto_snapshot={auto}");
+            }
+            self.record_pair("b18", repeat, &setup, &measured);
+        }
+    }
+
+    /// b19: ráfaga de flood — [`FLOOD_BURST_CALLS`] `channel_get` SEGUIDOS
+    /// (sin espera) sobre canales `[mcp-test] bench-ch-*` DISTINTOS (si
+    /// hay menos de 20 sembrados, se cicla sobre los disponibles). UNA
+    /// fila por repeat con el wall TOTAL y los bytes sumados: el veredicto
+    /// (¿el server reporta flood y baja el rate?) se cruza con el
+    /// `floods_delta` del perf.jsonl del server. SOLO EXPLÍCITO.
+    fn case_b19(&mut self) {
+        let mut channels = self.discover_bench_channels(FLOOD_BURST_CALLS);
+        if channels.is_empty() {
+            // Sin datos sembrados: nombres canónicos (ok=false esperable,
+            // sin pánico — mismo patrón que b6b).
+            channels = (1..=FLOOD_BURST_CALLS)
+                .map(|n| format!("{PREFIX}ch-{n:02}"))
+                .collect();
+        }
+        for repeat in 1..=self.repeats {
+            let t0 = Instant::now();
+            let mut replies = Vec::with_capacity(FLOOD_BURST_CALLS);
+            for i in 0..FLOOD_BURST_CALLS {
+                let channel = channels[i % channels.len()].clone();
+                replies.push(
+                    self.mcp
+                        .call_tool("channel_get", &json!({"channel": channel})),
+                );
+            }
+            let total = t0.elapsed();
+            let ok = replies.iter().all(|r| r.ok);
+            let status = combined_status(replies.iter());
+            let resp: usize = replies.iter().map(|r| r.resp_bytes).sum();
+            let err = first_error(replies.iter());
+            self.record("b19", repeat, ok, status, total, resp, &err);
         }
     }
 
@@ -1106,6 +1519,16 @@ impl Bench {
             "b10" => self.case_b10(),
             "b11" => self.case_b11(),
             "b12" => self.case_b12(),
+            "b13" => self.case_b13("b13", 14),
+            "b13s" => self.case_b13("b13s", 1),
+            "b13l" => self.case_b13("b13l", 100),
+            "b14" => self.case_b14("b14", "server"),
+            "b14c" => self.case_b14("b14c", "channel"),
+            "b15" => self.case_b15(),
+            "b16" => self.case_b16(),
+            "b17" => self.case_b17(),
+            "b18" => self.case_b18(),
+            "b19" => self.case_b19(),
             otro => eprintln!("bench: aviso: caso desconocido {otro:?} (ignorado)"),
         }
     }
@@ -1154,15 +1577,23 @@ fn main() {
     if args.help {
         println!(
             "{BENCH_USAGE}\n\n\
-             Mide por HTTP las tools del MCP local (Fase 1 del plan de rendimiento).\n\
+             Mide por HTTP las tools del MCP local (plan de rendimiento).\n\
              Casos: b1 connect frío · b2 channel_list · b3 channel_get · \
              b4 group_list · b5 snapshot_create · b6 perm_set · b6b perm_set x14 · \
              b7 group_remove_client · b8 channel_delete · b9 snapshot_restore(dry) · \
-             b10 reconexión por idle · b11 probe_run simple · b12 probe_run target+scratch.\n\
-             --cases: quick (b2..b6) | full (b1..b10) | lista propia (b2,b3,…). \
+             b10 reconexión por idle · b11 probe_run simple · b12 probe_run \
+             target+scratch · b13 perm_set_multi x14 (b13s x1, b13l hasta x100) · \
+             b14/b14c group_delete (server/canal) · b15 perm_remove · \
+             b16 token_delete · b17 server_edit · \
+             b18 snapshot_restore REAL (sólo explícito: muta snapshots) · \
+             b19 ráfaga de 20 channel_get (sólo explícito: flood).\n\
+             --cases: quick (b2..b6) | full (b1..b10) | \
+             fullv2 (full + b13,b14,b15,b16,b17) | lista propia (b2,b3,…). \
              --probes añade b11,b12. --repeats N por caso. --label etiqueta cada fila.\n\
              CSV (--out): {DEFAULT_OUT} (se ACUMULA entre corridas; la cabecera \
-             sólo se escribe si el fichero es nuevo).\n\
+             sólo se escribe si el fichero es nuevo). Columnas: las originales \
+             + lane (env LANE), client (hostname corto) y err (120 caracteres \
+             del error), SIEMPRE al final para no romper los CSV viejos.\n\
              Token: --token o env BOT_EDICION_HTTP_TOKEN (sin él se avisa y se \
              llama SIN Authorization; el token jamás se loguea)."
         );
@@ -1198,6 +1629,8 @@ fn main() {
         repeats: args.repeats,
         idle_secs: args.idle_secs,
         host_teaspeak: args.host_teaspeak.clone(),
+        lane: lane_from_env(),
+        client: short_hostname(),
         rows: Vec::new(),
         del_counter: 0,
     };
@@ -1327,10 +1760,37 @@ mod tests {
             http_status: 200,
             wall_ms: 42,
             resp_bytes: 1234,
+            lane: String::new(),
+            client: String::new(),
+            err: String::new(),
+        };
+        // Las columnas nuevas (lane/client/err vacías) van SIEMPRE al
+        // final: las 8 originales quedan intactas para los readers viejos.
+        assert_eq!(
+            row.to_csv(),
+            "1700000000000,rate4-lat0,b2,3,true,200,42,1234,,,"
+        );
+    }
+
+    #[test]
+    fn fila_csv_lane_client_y_err_se_anaden_al_final_escapados() {
+        let row = Row {
+            ts_unix_ms: 1,
+            label: "lab".to_owned(),
+            case: "b16".to_owned(),
+            repeat: 1,
+            ok: false,
+            http_status: 200,
+            wall_ms: 9,
+            resp_bytes: 5,
+            lane: "minimal,carril-1".to_owned(),
+            client: "mcp-lane-1".to_owned(),
+            err: "token_delete → isError: ya \"borrada\", con coma".to_owned(),
         };
         assert_eq!(
             row.to_csv(),
-            "1700000000000,rate4-lat0,b2,3,true,200,42,1234"
+            "1,lab,b16,1,false,200,9,5,\"minimal,carril-1\",mcp-lane-1,\
+             \"token_delete → isError: ya \"\"borrada\"\", con coma\""
         );
     }
 
@@ -1347,6 +1807,9 @@ mod tests {
             http_status: 200,
             wall_ms: 7,
             resp_bytes: 9,
+            lane: String::new(),
+            client: String::new(),
+            err: String::new(),
         };
         append_rows(&path, &[row(true)]).expect("primera escritura");
         append_rows(&path, &[row(false)]).expect("segunda escritura");
@@ -1356,8 +1819,12 @@ mod tests {
         assert_eq!(lines[0], CSV_HEADER);
         let fila = lines[1];
         assert!(fila.contains("\"lab,el\""), "etiqueta escapada: {fila}");
-        assert!(fila.ends_with(",true,200,7,9"));
-        assert!(lines[2].ends_with(",false,200,7,9"));
+        // Las 8 columnas originales intactas ANTES de lane/client/err.
+        assert!(
+            fila.starts_with("1,\"lab,el\",b2,1,true,200,7,9,"),
+            "{fila}"
+        );
+        assert!(lines[2].starts_with("1,\"lab,el\",b2,1,false,200,7,9,"));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1385,6 +1852,9 @@ mod tests {
             http_status: 200,
             wall_ms: wall,
             resp_bytes: 0,
+            lane: String::new(),
+            client: String::new(),
+            err: String::new(),
         };
         let rows = vec![
             row("b2", true, 10),
@@ -1483,5 +1953,95 @@ mod tests {
         // IPv6 literal entre corchetes.
         let mcp = McpHttp::from_url("http://[::1]:8766/mcp", None);
         assert_eq!((mcp.host.as_str(), mcp.port), ("::1", 8766));
+    }
+
+    // ---- set fullv2 y casos sólo-explícitos ----
+
+    #[test]
+    fn fullv2_es_full_mas_b13_a_b17_sin_b18_b19() {
+        let fullv2 = resolve_cases("fullv2", false).unwrap();
+        let full = resolve_cases("full", false).unwrap();
+        assert_eq!(fullv2.len(), full.len() + FULLV2_CASES.len());
+        assert!(fullv2.starts_with(&full), "fullv2 = full + los nuevos");
+        for extra in FULLV2_CASES {
+            assert!(fullv2.iter().any(|c| c == extra), "falta {extra}");
+        }
+        // b18 (restore REAL) y b19 (flood) NUNCA van en un set.
+        assert!(!fullv2.iter().any(|c| c == "b18" || c == "b19"));
+        // ...pero sí se aceptan explícitos en una lista.
+        let explicitos = resolve_cases("b18,b19,b13s,b13l,b14c", false).unwrap();
+        assert_eq!(
+            explicitos,
+            ["b18", "b19", "b13s", "b13l", "b14c"]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // ---- columna err (recorte y primer fallo) ----
+
+    #[test]
+    fn clip_err_recorta_a_120_y_no_parte_multibyte() {
+        let largo = "x".repeat(300);
+        assert_eq!(clip_err(&largo).chars().count(), ERR_MAX_CHARS);
+        // 120 caracteres NO es 120 bytes: los multibyte no se parten.
+        let acentos = "á".repeat(200);
+        let cortado = clip_err(&acentos);
+        assert_eq!(cortado.chars().count(), 120);
+        assert_eq!(cortado.len(), 240);
+    }
+
+    #[test]
+    fn primer_error_elige_la_primera_llamada_fallida() {
+        let reply = |error: Option<&str>| ToolReply {
+            ok: error.is_none(),
+            status: if error.is_none() { 200 } else { 500 },
+            wall: Duration::from_millis(1),
+            resp_bytes: 0,
+            result: None,
+            error: error.map(str::to_owned),
+        };
+        let setup = reply(Some("perm_set → isError: no existe"));
+        let measured = reply(None);
+        assert_eq!(
+            first_error([&setup, &measured]),
+            "perm_set → isError: no existe"
+        );
+        // Todas ok → cadena vacía.
+        assert_eq!(first_error([&measured, &measured]), "");
+        // Recorta al registrar.
+        let mut largo = "e".repeat(500);
+        largo.push_str(",coma");
+        let mal = reply(Some(&largo));
+        assert_eq!(first_error([&mal]).chars().count(), ERR_MAX_CHARS);
+    }
+
+    // ---- columna client (hostname corto) ----
+
+    #[test]
+    fn short_of_recorta_dominio_y_rechaza_vacio() {
+        assert_eq!(short_of("mcp-lane-1"), Some("mcp-lane-1".to_owned()));
+        assert_eq!(
+            short_of("mcp-lane-1.red.local"),
+            Some("mcp-lane-1".to_owned())
+        );
+        assert_eq!(short_of("  host7 \n"), Some("host7".to_owned()));
+        assert_eq!(short_of(""), None);
+        assert_eq!(short_of("   "), None);
+        // short_hostname no pánico y devuelve algo razonable (env o fichero
+        // o vacío en entornos raros).
+        let _ = short_hostname();
+    }
+
+    // ---- connect con timeout (MAJOR 2) ----
+
+    #[test]
+    fn connect_con_timeout_falla_rapido_en_puerto_cerrado() {
+        let t0 = Instant::now();
+        let error = connect_with_timeout("127.0.0.1", 1).expect_err("puerto 1 cerrado");
+        assert!(error.contains("connect 127.0.0.1:1"), "{error}");
+        // Rechazo de loopback: inmediato (muy por debajo del plazo de 15 s).
+        assert!(t0.elapsed() < CONNECT_TIMEOUT);
     }
 }

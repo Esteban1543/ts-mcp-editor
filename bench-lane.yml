@@ -1,0 +1,69 @@
+# Carril de laboratorio AISLADO (plan v2, Fase 0): fixture TeaSpeak + MCP + netem
+# en un PROYECTO compose propio, sin redes externas. Tres instancias con
+# LANE=l1|l2|l3 (puertos 8766/8767/8768 en loopback del host).
+#
+# PRODUCCIÓN PROHIBIDA: cada carril copia los datos del perfil SIN
+# `principal` (scripts/lane.sh lo garantiza); los bins de perf-lab además
+# rechazan hosts no locales (guard).
+#
+# Los bins seed/bench corren DENTRO del contenedor mcp (tiene el workspace
+# en /work y la red del carril): `scripts/lane.sh l1 exec cargo run ...`.
+# Uso: scripts/lane.sh <l1|l2|l3> up|down|restart-mcp|exec|logs|port
+name: bench-${LANE:-l1}
+services:
+  teaspeak:
+    build:
+      context: .
+      dockerfile: docker/teaspeak/Dockerfile
+    image: teaspeak-editor-teaspeak:latest
+    volumes:
+      - ./.bench-data/${LANE:-l1}/teaspeak:/data
+    user: "1000:1000"
+    restart: "no"
+
+  mcp:
+    # Misma imagen que el contenedor dev (toolchain completa: compila el
+    # binario debug del working tree al arrancar).
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+    image: teaspeak-editor-dev:latest
+    working_dir: /work
+    command: >
+      sh -c "cargo build -p bot-edicion --bins
+      && exec ./target/debug/bot-edicion serve --profile local"
+    volumes:
+      - .:/work
+      - ./.bench-data/${LANE:-l1}/bot-edicion:/bench-data
+    environment:
+      CARGO_HOME: /work/.cache/cargo
+      BOT_EDICION_DATA_DIR: /bench-data
+      BOT_EDICION_PORT: 8766
+      BOT_EDICION_TEST_MODE: 1
+      BOT_EDICION_IDLE_SECS: ${LANE_IDLE_SECS:-60}
+      BOT_EDICION_PERF_LOG: /bench-data/perf.jsonl
+      RUST_LOG: ${LANE_RUST_LOG:-warn,bed_conn=info,bed_core=info,bot_edicion=info,perf=info}
+      # Fase 5.A: full (histórico) o minimal (rebanada por operación).
+      BOT_EDICION_PRESNAPSHOT: ${LANE_PRESNAPSHOT:-full}
+    env_file:
+      - .env.dev
+    user: "1000:1000"
+    ports:
+      # Sólo loopback del host: el carril no se expone. El puerto HOST se
+      # elige por carril (8766/8767/8768) vía scripts/lane.sh.
+      - "127.0.0.1:${LANE_HOST_PORT:-8766}:8766"
+    restart: "no"
+    depends_on:
+      - teaspeak
+
+  # Sidecar de latencia: comparte el netns del mcp (tc sobre SU eth0, sólo
+  # el UDP hacia el fixture del carril).
+  netem:
+    build:
+      context: .
+      dockerfile: docker/netem.Dockerfile
+    image: teaspeak-editor-netem:latest
+    cap_add:
+      - NET_ADMIN
+    network_mode: "service:mcp"
+    restart: "no"
