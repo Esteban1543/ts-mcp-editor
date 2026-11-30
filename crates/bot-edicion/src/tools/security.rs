@@ -716,6 +716,11 @@ pub async fn snapshot_restore_core(
 ) -> Result<(ChangePlan, Value), ToolError> {
     let (target, name) = load_snapshot(snapshots_dir, snapshot)?;
     let current = capture(api).await.map_err(ToolError::from)?;
+    // Fase 5.A: si el objetivo es un PARCIAL (pre-snapshot minimal), se
+    // levanta su rebanada sobre el estado vivo ANTES de difear — sin esto,
+    // las secciones vacías del parcial se leen como «borrar todo». Un
+    // snapshot full (scope None) pasa por `restore_target` sin cambios.
+    let target = bed_core::snapshot::restore_target(&current, &target);
     let delta = diff_snapshots(&current, &target);
     // Guards estáticos AQUÍ: un Blocked sale como error visible y NO se
     // ejecuta ni se escribe pre-snapshot alguno (requisito del brief 5.5).

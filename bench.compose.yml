@@ -45,6 +45,8 @@ services:
       # RUST_LOG opcional; el default replica el filtro por defecto del
       # binario para que `docker compose logs mcp` muestre las líneas perf.
       RUST_LOG: ${BOT_EDICION_BENCH_RUST_LOG:-warn,bed_conn=info,bed_core=info,bot_edicion=info,perf=info}
+      # Fase 5.A: pre-snapshot full (histórico) o minimal (rebanada por op).
+      BOT_EDICION_PRESNAPSHOT: ${BOT_EDICION_PRESNAPSHOT:-full}
     env_file:
       - .env.dev
     user: "1000:1000"
