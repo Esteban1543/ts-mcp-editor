@@ -73,13 +73,21 @@ print(m.group(1) if m else "")
 EOF
 }
 
-# Una llamada tools/call al MCP del banco (por el host).
+# Una llamada tools/call al MCP del banco (por el host). VERIFICA el
+# resultado: falla (exit != 0) si la respuesta trae isError=true — sin esto
+# una recuperación fallida pasa en silencio (incidente matriz 2026-11-29).
 mcp_call() {
-  local name="$1" args="$2"
-  curl -s -X POST http://127.0.0.1:8766/mcp \
+  local name="$1" args="$2" body
+  body="$(curl -s -X POST http://127.0.0.1:8766/mcp \
     -H "Authorization: Bearer $HTTP_TOKEN" -H 'Content-Type: application/json' \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}" \
-    --max-time 600 -o /dev/null
+    --max-time 600)" || return 1
+  [[ -n "$body" ]] || return 1
+  if grep -q '"isError": *true' <<<"$body"; then
+    log "    mcp_call $name FALLÓ: $(head -c 300 <<<"$body")"
+    return 1
+  fi
+  return 0
 }
 
 # Espera a que el mcp del banco responda HTTP.
@@ -93,11 +101,16 @@ wait_mcp() {
   return 1
 }
 
-# Fija el rate del perfil local y recrea el mcp (recarga el TOML).
+# Fija el rate del perfil local y REINICIA el mcp (el serve relee el TOML al
+# arrancar: un `up -d` sin cambios de config NO recrea y el rate viejo se
+# queda — incidente matriz: rate4 == rate20). El netem se reinicia DESPUÉS
+# para re-anclarse al netns NUEVO del mcp (las reglas tc se pierden con el
+# netns; el bucle las re-aplica tras cada set_rate).
 set_rate() {
   local rate="$1"
   sed -i.bak "s/^rate_limit_cmds_per_sec = .*/rate_limit_cmds_per_sec = $rate/" "$PROFILES_TOML"
-  BOT_EDICION_BENCH_IDLE_SECS=$IDLE_SECS docker compose -f "$ROOT/bench.compose.yml" up -d mcp netem >/dev/null
+  docker compose -f "$ROOT/bench.compose.yml" restart mcp >/dev/null
+  docker compose -f "$ROOT/bench.compose.yml" restart netem >/dev/null
   wait_mcp || { log "ERROR: el mcp no volvió tras fijar rate=$rate"; return 1; }
 }
 

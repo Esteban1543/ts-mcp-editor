@@ -44,8 +44,11 @@ if [[ $keep -eq 0 ]]; then
   echo "datos del banco listos (.bench-data/bot-edicion; perfil principal ELIMINADO)"
 fi
 
-# 3) banco arriba.
-docker compose -f "$ROOT/bench.compose.yml" up -d --build >/dev/null
+# 3) banco arriba. --force-recreate OBLIGATORIO: el paso 2 borra y recopia
+#    .bench-data (inode NUEVO); sin recreate, el contenedor seguiría montando
+#    el árbol VIEJO desenlazado y vería /bench-data vacío (incidente matriz
+#    2026-11-29: identity.age "missing" y tools fallando al instante).
+docker compose -f "$ROOT/bench.compose.yml" up -d --build --force-recreate >/dev/null
 
 # 4) espera una RESPUESTA HTTP real (la primera arranque compila el binario:
 #    el proxy de docker acepta TCP aunque nada escuche dentro aún; hasta 300 s).
