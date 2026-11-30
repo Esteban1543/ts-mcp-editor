@@ -818,6 +818,105 @@ struct Actor {
     /// Códigos gastados en las quemaduras de época (hallazgo 7): sus
     /// respuestas no contaminan resultados ni notificaciones.
     epoch_burn_codes: Vec<u16>,
+    /// Contadores compartidos con el handle (Fase 0 del plan de rendimiento:
+    /// medir QUÉ hace lenta cada tool). Sólo el actor escribe.
+    stats: Arc<StatsShared>,
+    /// µs que el ÚLTIMO `exec_one` esperó al rate limiter (se publica desde
+    /// `handle_msg` junto al wall time; 0 si el send falló antes de esperar).
+    last_rate_wait: Duration,
+}
+
+/// Contadores atómicos de la conexión (Fase 0 del plan de rendimiento):
+/// los actualiza SOLO el actor (una tarea, sin cerrojos) y los lee cualquiera
+/// vía [`BedConnection::stats`]. Acumulan mientras viva el handle: el `Arc`
+/// sobrevive a las reconexiones internas del actor (mismo stream lógico).
+#[derive(Debug, Default)]
+struct StatsShared {
+    /// Comandos enviados con éxito (exec + quemaduras de época).
+    commands: AtomicU64,
+    /// µs acumulados esperando tokens del rate limiter.
+    rate_wait_us: AtomicU64,
+    /// µs acumulados esperando la respuesta del server (wall − rate).
+    net_wait_us: AtomicU64,
+    /// µs acumulados refrescando el Book (clonado por exec/lote idle).
+    book_refresh_us: AtomicU64,
+    /// Avisos de flood (cada uno reduce el rate a la mitad).
+    floods: AtomicU64,
+    /// Reconexiones intentadas por el actor.
+    reconnects: AtomicU64,
+    /// Rate actual del limiter × 1000 (el limiter vive en el actor; se
+    /// republica al cambiar).
+    rate_milli: AtomicU64,
+    /// Líneas `error` desnudas vistas (evidencia de desincronía).
+    bare_error_lines: AtomicU64,
+}
+
+impl StatsShared {
+    /// Publica el resultado de UN exec (rate wait medido + wall completo).
+    fn note_exec(&self, rate_wait: Duration, wall: Duration) {
+        add_micros(&self.rate_wait_us, rate_wait);
+        // net ≈ wall − rate: incluye el envío y el parseo (µs, despreciables).
+        add_micros(&self.net_wait_us, wall.saturating_sub(rate_wait));
+    }
+
+    /// Publica el rate actual (× 1000).
+    fn note_rate(&self, rate: f64) {
+        self.rate_milli
+            .store((rate * 1000.0).max(0.0) as u64, Ordering::Relaxed);
+    }
+}
+
+/// Instantánea legible de [`StatsShared`] (para estado, logs y deltas por
+/// tool: la capa bot-edicion la lee antes/después de cada llamada).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ConnStats {
+    /// Comandos enviados con éxito desde la conexión.
+    pub commands: u64,
+    /// ms acumulados esperando tokens del rate limiter.
+    pub rate_wait_ms: u64,
+    /// ms acumulados esperando la respuesta del server.
+    pub net_wait_ms: u64,
+    /// ms acumulados refrescando el Book.
+    pub book_refresh_ms: u64,
+    /// Avisos de flood recibidos.
+    pub floods: u64,
+    /// Reconexiones intentadas.
+    pub reconnects: u64,
+    /// Rate actual del limiter (comandos/s; baja a la mitad por flood).
+    pub current_rate: f64,
+    /// Líneas `error` desnudas vistas (sin `return_code`).
+    pub bare_error_lines: u64,
+}
+
+impl ConnStats {
+    /// Lee los contadores atómicos al instante (ordering Relaxed: son
+    /// métricas, no sincronización).
+    fn from_shared(shared: &StatsShared) -> Self {
+        let milli = shared.rate_milli.load(Ordering::Relaxed);
+        Self {
+            commands: shared.commands.load(Ordering::Relaxed),
+            rate_wait_ms: micros_to_millis(shared.rate_wait_us.load(Ordering::Relaxed)),
+            net_wait_ms: micros_to_millis(shared.net_wait_us.load(Ordering::Relaxed)),
+            book_refresh_ms: micros_to_millis(shared.book_refresh_us.load(Ordering::Relaxed)),
+            floods: shared.floods.load(Ordering::Relaxed),
+            reconnects: shared.reconnects.load(Ordering::Relaxed),
+            current_rate: f64::from(u32::try_from(milli).unwrap_or(0)) / 1000.0,
+            bare_error_lines: shared.bare_error_lines.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Suma `d` (µs, saturando) a un contador atómico.
+fn add_micros(counter: &AtomicU64, d: Duration) {
+    counter.fetch_add(
+        u64::try_from(d.as_micros()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+/// µs → ms (redondeado; las métricas no necesitan sub-ms).
+fn micros_to_millis(us: u64) -> u64 {
+    (us + 500) / 1000
 }
 
 /// Handle de la conexión: lo usan la CLI (1.6), `LiveServerApi` (2.2) y los
@@ -831,6 +930,8 @@ pub struct BedConnection {
     mode_used: ClientMode,
     /// Copia del Book (snapshot plano; ver [`BedConnection::book_snapshot`]).
     book: Arc<RwLock<BookSnapshot>>,
+    /// Contadores de rendimiento (los escribe el actor; ver [`ConnStats`]).
+    stats: Arc<StatsShared>,
 }
 
 impl BedConnection {
@@ -897,6 +998,8 @@ impl BedConnection {
                 .map(BookSnapshot::from_book)
                 .unwrap_or_default(),
         ));
+        let stats = Arc::new(StatsShared::default());
+        stats.note_rate(f64::from(rate));
 
         let actor = Actor {
             params,
@@ -912,6 +1015,8 @@ impl BedConnection {
             bare_error_lines: 0,
             issued_code: None,
             epoch_burn_codes: Vec::new(),
+            stats: Arc::clone(&stats),
+            last_rate_wait: Duration::ZERO,
         };
         tokio::spawn(actor.run());
 
@@ -921,6 +1026,7 @@ impl BedConnection {
             notify_tx,
             mode_used,
             book,
+            stats,
         };
 
         // Caps L: suscripción a TODOS los canales para que las notificaciones
@@ -1009,6 +1115,14 @@ impl BedConnection {
     #[must_use]
     pub fn client_mode_used(&self) -> ClientMode {
         self.mode_used
+    }
+
+    /// Contadores de rendimiento de la conexión (comandos, µs en rate/net,
+    /// floods, reconexiones…). Barata y síncrona; los deltas alrededor de
+    /// una tool dicen cuánto le costó a ESTA conexión.
+    #[must_use]
+    pub fn stats(&self) -> ConnStats {
+        ConnStats::from_shared(&self.stats)
     }
 
     /// Copia del snapshot del Book (canales, grupos, clientes conectados,
@@ -1142,7 +1256,10 @@ impl Actor {
     async fn handle_msg(&mut self, con: &mut Connection, msg: TaskMsg) -> bool {
         match msg {
             TaskMsg::Exec { cmd, resp } => {
+                let start = tokio::time::Instant::now();
                 let result = self.exec_one(con, &cmd).await;
+                let wall = start.elapsed();
+                self.stats.note_exec(self.last_rate_wait, wall);
                 // La respuesta (y las notificaciones que llegaron mientras)
                 // ya mutaron el Book del fork: refrescar la copia compartida.
                 self.refresh_book(con);
@@ -1183,7 +1300,9 @@ impl Actor {
         // deben filtrarse tampoco (hallazgo 7).
         self.epoch_burn_codes.clear();
 
+        let rate_wait_start = tokio::time::Instant::now();
         self.limiter.wait_for_slot().await;
+        self.last_rate_wait = rate_wait_start.elapsed();
         // Hallazgo 7 (pre-envolvente): si el PRÓXIMO código del fork
         // envolvería el u16, se salta ANTES un rango de códigos — el comando
         // real nunca correlaciona con los primeros códigos de la época nueva.
@@ -1195,6 +1314,7 @@ impl Actor {
             debug!(cause = %e, "envío falló: la conexión no está usable");
             TsError::Disconnected
         })?;
+        self.stats.commands.fetch_add(1, Ordering::Relaxed);
         // Hallazgo 7 (post-facto): un salto hacia atrás NO previsto (reset
         // interno del fork tras una reconexión en el mismo stream) hace que
         // ESTE comando ya lleve un código bajo de la época nueva; se salta
@@ -1365,6 +1485,9 @@ impl Actor {
         }
         if error_line_codes(parsed).is_empty() {
             self.bare_error_lines = self.bare_error_lines.saturating_add(1);
+            self.stats
+                .bare_error_lines
+                .store(self.bare_error_lines, Ordering::Relaxed);
             debug!(
                 total = self.bare_error_lines,
                 "línea error sin return_code (ignorada: no es veredicto)"
@@ -1414,6 +1537,7 @@ impl Actor {
                 // Se anota para no desincronizar la época; la respuesta se
                 // descarta en idle (igual que send_subscribe_all).
                 Ok(handle) => {
+                    self.stats.commands.fetch_add(1, Ordering::Relaxed);
                     let _ = self.note_code(handle.0);
                     self.epoch_burn_codes.push(handle.0);
                 }
@@ -1475,14 +1599,17 @@ impl Actor {
     /// Refresca la copia compartida del Book desde el estado vivo (no-op si
     /// la conexión no está en fase conectada).
     fn refresh_book(&self, con: &Connection) {
+        let start = tokio::time::Instant::now();
         if let Ok(book) = con.get_state() {
             book_write(&self.book, BookSnapshot::from_book(book));
         }
+        add_micros(&self.stats.book_refresh_us, start.elapsed());
     }
 
     /// Fase de reconexión: espera el backoff respondiendo peticiones
     /// (exec → Disconnected) y luego reintenta con el modo que ganó.
     async fn reconnect_step(&mut self) -> Control {
+        self.stats.reconnects.fetch_add(1, Ordering::Relaxed);
         info!(backoff = ?self.backoff, mode = ?self.mode_used, "reconectando");
         let deadline = tokio::time::Instant::now() + self.backoff;
         if !self.await_backoff(deadline).await {
@@ -1587,6 +1714,8 @@ impl Actor {
     /// Mitigación de flood (compartida por el veredicto y `note_flood`).
     fn flood_noted(&mut self) {
         self.limiter.notify_flood();
+        self.stats.floods.fetch_add(1, Ordering::Relaxed);
+        self.stats.note_rate(self.limiter.current_rate());
         debug!(
             rate = self.limiter.current_rate(),
             "flood: rate reducido a la mitad"
@@ -1900,6 +2029,65 @@ mod tests {
         ConnectParams::new("teaspeak:9987", "[mcp-test] unit", Identity::create())
     }
 
+    /// Contadores de rendimiento ([`ConnStats`]): nota_exec reparte wall
+    /// entre rate y net, note_rate publica el rate con precisión de milésimas
+    /// y flood/reconnect/bare se leen desde el handle compartido.
+    #[test]
+    fn conn_stats_reparte_y_publica() {
+        let shared = StatsShared::default();
+        shared.note_rate(4.0);
+        // 250 ms esperando el limiter + 100 ms de red = 350 ms de wall.
+        shared.note_exec(Duration::from_millis(250), Duration::from_millis(350));
+        shared.floods.fetch_add(1, Ordering::Relaxed);
+        shared.reconnects.fetch_add(2, Ordering::Relaxed);
+        shared.commands.fetch_add(7, Ordering::Relaxed);
+
+        let stats = ConnStats::from_shared(&shared);
+        assert_eq!(stats.rate_wait_ms, 250);
+        assert_eq!(stats.net_wait_ms, 100);
+        assert_eq!(stats.current_rate, 4.0);
+        assert_eq!(stats.floods, 1);
+        assert_eq!(stats.reconnects, 2);
+        assert_eq!(stats.commands, 7);
+        assert_eq!(stats.book_refresh_ms, 0);
+    }
+
+    /// El rate fraccionario (p. ej. 1 tras dos floods desde 4) viaja entero
+    /// por rate_milli (× 1000).
+    #[test]
+    fn conn_stats_rate_fraccionario() {
+        let shared = StatsShared::default();
+        shared.note_rate(0.5);
+        assert_eq!(ConnStats::from_shared(&shared).current_rate, 0.5);
+        shared.note_rate(2.5);
+        assert_eq!(ConnStats::from_shared(&shared).current_rate, 2.5);
+    }
+
+    /// flood_noted actualiza floods + rate de una vez (el actor real lo
+    /// llama; aquí con el mismo camino para no desincronizar la métrica).
+    #[test]
+    fn flood_noted_actualiza_los_contadores() {
+        let mut actor = test_actor();
+        actor.flood_noted(); // 4 → 2
+        actor.flood_noted(); // 2 → 1
+        let stats = ConnStats::from_shared(&actor.stats);
+        // test_actor no publica el rate inicial (no pasa por connect), pero
+        // flood_noted sí republica el rate tras cada mitigación.
+        assert_eq!(stats.current_rate, 1.0);
+        assert_eq!(stats.floods, 2);
+    }
+
+    /// bare_error_lines se sincroniza con el atómico al contar.
+    #[test]
+    fn bare_error_lines_se_sincroniza_con_stats() {
+        let mut actor = test_actor();
+        let bare = parse_command("error id=0 msg=ok").unwrap();
+        actor.error_line_side_channel(&bare);
+        actor.error_line_side_channel(&bare);
+        assert_eq!(actor.bare_error_lines, 2);
+        assert_eq!(ConnStats::from_shared(&actor.stats).bare_error_lines, 2);
+    }
+
     fn test_actor() -> Actor {
         let (cmd_tx, cmd_rx) = mpsc::channel(1);
         drop(cmd_tx);
@@ -1919,6 +2107,8 @@ mod tests {
             bare_error_lines: 0,
             issued_code: None,
             epoch_burn_codes: Vec::new(),
+            stats: Arc::new(StatsShared::default()),
+            last_rate_wait: Duration::ZERO,
         }
     }
 

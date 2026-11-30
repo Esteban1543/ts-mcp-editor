@@ -11,3 +11,7 @@ pub mod error;
 pub mod identity;
 pub mod ratelimit;
 pub mod secrets;
+
+// Reexport de la instantánea de contadores de rendimiento (Fase 0 del plan
+// de rendimiento): la capa bot-edicion la lee alrededor de cada tool.
+pub use connection::ConnStats;
