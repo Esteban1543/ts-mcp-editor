@@ -1,0 +1,69 @@
+# Banco de rendimiento del Bot Edicion (Fase 1 del plan de rendimiento).
+# NO es un override de dev.compose.yml: es un proyecto APARTE (`bench`) que se
+# une a la red del compose de dev (external) para alcanzar el fixture `teaspeak`.
+# PRODUCCIÓN PROHIBIDA: el perfil `principal` se ELIMINA de la copia de datos
+# (scripts/bench-up.sh) y los bins de perf-lab rechazan hosts fuera del
+# allowlist local.
+#
+# Uso (desde la raíz):
+#   scripts/bench-up.sh            # prepara .bench-data + arranca mcp+netem
+#   scripts/netem.sh 100           # 100 ms de latencia en el UDP bot→TS
+#   scripts/netem.sh off
+#   docker compose -f bench.compose.yml logs -f mcp
+#   docker compose -f bench.compose.yml down
+#
+# El servicio mcp compila el binario DEBUG en el arranque (rápido incremental;
+# el código va montado en /work igual que el contenedor dev) y lo sirve con el
+# perfil `local` (fixture), TEST MODE obligatorio (todo lo tocado lleva el
+# prefijo [mcp-test], G5) y el JSONL de métricas en /bench-data/perf.jsonl
+# (= ./.bench-data/bot-edicion/perf.jsonl del host).
+name: bench
+services:
+  mcp:
+    # Misma imagen que el contenedor dev (toolchain completa).
+    build:
+      context: .
+      dockerfile: docker/dev.Dockerfile
+    image: teaspeak-editor-dev:latest
+    working_dir: /work
+    command: >
+      sh -c "cargo build -p bot-edicion --bins
+      && exec ./target/debug/bot-edicion serve --profile local"
+    volumes:
+      - .:/work
+      - ./.bench-data/bot-edicion:/bench-data
+    environment:
+      CARGO_HOME: /work/.cache/cargo
+      BOT_EDICION_DATA_DIR: /bench-data
+      BOT_EDICION_PORT: 8766
+      # Modo test OBLIGATORIO en el banco: prefijos [mcp-test] (G5).
+      BOT_EDICION_TEST_MODE: 1
+      # Idle configurable por corrida: BOT_EDICION_BENCH_IDLE_SECS=60 bench-up.sh
+      BOT_EDICION_IDLE_SECS: ${BOT_EDICION_BENCH_IDLE_SECS:-60}
+      # JSONL de métricas por tool (Fase 0): cae en el host via el volumen.
+      BOT_EDICION_PERF_LOG: /bench-data/perf.jsonl
+      # RUST_LOG opcional: el default del binario ya muestra perf=info.
+      RUST_LOG: ${BOT_EDICION_BENCH_RUST_LOG:-}
+    env_file:
+      - .env.dev
+    user: "1000:1000"
+    ports:
+      # SOLO loopback del host: el banco no se expone.
+      - "127.0.0.1:8766:8766"
+    restart: "no"
+
+  # Sidecar de latencia: comparte el netns del mcp (tc sobre SU eth0).
+  netem:
+    build:
+      context: .
+      dockerfile: docker/netem.Dockerfile
+    image: teaspeak-editor-netem:latest
+    cap_add:
+      - NET_ADMIN
+    network_mode: "service:mcp"
+    restart: "no"
+
+networks:
+  default:
+    name: teaspeak-editor_default
+    external: true
