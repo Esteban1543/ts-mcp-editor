@@ -1524,6 +1524,8 @@ mod tests {
         Snapshot {
             schema_version: Snapshot::SCHEMA_VERSION,
             captured_at: 0,
+            // Fase 5 §A: ámbito de captura (None = completa, histórico).
+            scope: None,
             server: ServerInfo {
                 version: "1.5.6".to_owned(),
                 platform: "Linux".to_owned(),

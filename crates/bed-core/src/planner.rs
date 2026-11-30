@@ -1974,6 +1974,8 @@ mod tests {
         Snapshot {
             schema_version: Snapshot::SCHEMA_VERSION,
             captured_at: 0,
+            // Fase 5 §A: ámbito de captura (None = completa, histórico).
+            scope: None,
             server: server_info("Test"),
             channels: Vec::new(),
             server_groups: Vec::new(),

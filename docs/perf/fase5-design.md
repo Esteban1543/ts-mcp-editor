@@ -6,6 +6,42 @@
 
 ## A. Pre-snapshot PARCIAL por operación (la pieza grande — bed-core)
 
+> **ESTADO: IMPLEMENTADO (Fase 5, agente A)** — detrás del flag
+> `BOT_EDICION_PRESNAPSHOT=full|minimal` (default `full`, sin cambio de
+> comportamiento). Detalle de lo implementado y desviaciones:
+>
+> * `CaptureScope` + `capture_scoped` en `crates/bed-core/src/snapshot.rs`
+>   (reutiliza `perms_or_empty` y la tolerancia 1281 de `capture()`;
+>   `capture()` queda intacto). Campo `scope` añadido a `Snapshot` — vive en
+>   `snapshot.rs` (donde está definido el struct), no en `planner.rs` como
+>   decía este borrador: `None` = captura completa (histórico; el JSON de
+>   los snapshots full es byte-idéntico), `"minimal:<op>"` = rebanada.
+>   Retrocompatible: los snapshots viejos cargan igual.
+> * `PendingOp::capture_scope()` + `write_auto_snapshot(op)` leen el flag en
+>   `crates/bot-edicion/src/tools/changes.rs`; el nombre del fichero sigue
+>   `auto-<ts>-<seq>.json`. Sólo el valor exacto `minimal` activa el modo
+>   (fail-safe). El Executor (restore/template_apply) y `snapshot_create`
+>   SIGUEN capturando full SIEMPRE (documentado en `executor.rs`).
+> * **Restore de un parcial**: [`snapshot::restore_target`] (bed-core)
+>   levanta la rebanada sobre el estado vivo para que el diff sólo vea ESA
+>   rebanada (restaurar un parcial restaura la rebanada y no borra nada
+>   más). Test end-to-end en `tools/changes.rs`
+>   (`restore_de_un_minimal_group_remove_client_…`). **PENDIENTE DE CABLEO
+>   (1 línea, `tools/security.rs` NO era de este agente):**
+>   `snapshot_restore_core` debe llamar
+>   `let target = bed_core::snapshot::restore_target(&current, &target);`
+>   tras cargar el objetivo y capturar el current. Hasta ese cableo, un
+>   restore de un parcial por la tool real usaría la semántica exacta
+>   (difearía las secciones vacías como «todo borrado») — mantener el flag
+>   en `full` (default) hasta cablearlo. `snapshot_diff` con un parcial
+>   tiene la misma interacción.
+> * Comandos esperados por op (minimal): ver la tabla del doc del módulo
+>   `snapshot.rs` (1-4 comandos por op simple frente a ~460 del full en
+>   tamaño L).
+> * Guards ANTES de capturar (el "además" de abajo): NO implementado en
+>   este pase (queda como seguimiento: hoy el pre-snapshot se escribe y se
+>   retira si el guard bloquea).
+
 **Problema medido:** cada destructiva captura el servidor ENTERO (42 cmds
 en vacío, ~800 en producción ⇒ ~3,5 min a 4 cmd/s). El 99 % de ese tiempo
 es rate-limit.

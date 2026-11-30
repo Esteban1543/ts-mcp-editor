@@ -47,6 +47,23 @@
 //! TODAS las entradas directamente (cualquier cantidad — sin umbral), con
 //! auditoría; la API manda el lote en un solo comando con `|`.
 //!
+//! # Fase 5 §A — pre-snapshot PARCIAL (`BOT_EDICION_PRESNAPSHOT`)
+//!
+//! Env `BOT_EDICION_PRESNAPSHOT=full|minimal` (default `full` = captura
+//! del servidor ENTERO, el comportamiento histórico). En `minimal`, cada
+//! op SIMPLE destructiva captura SOLO su rebanada
+//! ([`PendingOp::capture_scope`] → [`capture_scoped`]: 1-4 comandos en vez
+//! de O(entidades)); el nombre del fichero sigue siendo
+//! `auto-<unix-millis>-<seq>.json` y [`snapshot_restore`] de un parcial
+//! restaura SOLO esa rebanada ([`restore_target`] levanta la rebanada
+//! sobre el estado vivo). Sólo el valor exacto `minimal` (recortado)
+//! activa el modo; cualquier otro valor (o ausente) es `full` (fail-safe).
+//!
+//! El modo `minimal` NO aplica a: `snapshot_create` (captura manual,
+//! siempre full), `snapshot_restore`/`template_apply` (planes multi-paso:
+//! su pre-snapshot lo escribe el [`Executor`] de bed-core, SIEMPRE full —
+//! ver el doc de [`crate::tools::security`]).
+//!
 //! # Extensión 5.5 (multi-paso, ADITIVA sobre 5.3)
 //!
 //! Las tools de seguridad (`snapshot_restore`/`template_apply`) construyen
@@ -76,7 +93,7 @@ use bed_core::resolve::{
     ChannelRef, ClientLookup, GroupRef, ResolveError, resolve_channel, resolve_client,
     resolve_group,
 };
-use bed_core::snapshot::{SnapshotSource, capture};
+use bed_core::snapshot::{CaptureScope, SnapshotSource, capture, capture_scoped};
 use bed_core::validate::{InvalidInput, Validator};
 
 use rmcp::handler::server::wrapper::Parameters;
@@ -162,6 +179,44 @@ pub enum PendingOp {
     },
 }
 
+impl PendingOp {
+    /// EN: the pre-snapshot slice of this operation (performance plan
+    /// Phase 5 §A): what `write_auto_snapshot` captures when
+    /// `BOT_EDICION_PRESNAPSHOT=minimal`. The multi-step `Plan` variant
+    /// reports [`CaptureScope::Full`] — the bed-core [`Executor`] always
+    /// captures FULL for restore/template plans and never reaches
+    /// `write_auto_snapshot` (dispatched earlier in [`execute_op`]).
+    /// ES: la rebanada de pre-snapshot de esta op (plan de rendimiento
+    /// Fase 5 §A): lo que captura `write_auto_snapshot` con
+    /// `BOT_EDICION_PRESNAPSHOT=minimal`. La variante multi-paso `Plan`
+    /// devuelve [`CaptureScope::Full`] — el [`Executor`] de bed-core
+    /// captura SIEMPRE full para restore/plantillas y jamás llega a
+    /// `write_auto_snapshot` (se despacha antes en [`execute_op`]).
+    pub fn capture_scope(&self) -> CaptureScope {
+        match self {
+            PendingOp::ChannelDelete { cid, .. } => CaptureScope::ChannelDelete { cid: *cid },
+            PendingOp::GroupDelete { kind, id, name, .. } => CaptureScope::GroupDelete {
+                kind: *kind,
+                id: *id,
+                name: name.clone(),
+            },
+            PendingOp::GroupRemoveClient {
+                sgid, group_name, ..
+            } => CaptureScope::GroupRemoveClient {
+                sgid: *sgid,
+                name: group_name.clone(),
+            },
+            PendingOp::PermRemove { target, names } => CaptureScope::PermRemove {
+                target: target.clone(),
+                names: names.clone(),
+            },
+            PendingOp::TokenDelete { .. } => CaptureScope::TokenDelete,
+            PendingOp::ServerEdit { .. } => CaptureScope::ServerEdit,
+            PendingOp::Plan { .. } => CaptureScope::Full,
+        }
+    }
+}
+
 /// Instante unix en milisegundos (nombres de fichero de snapshot).
 fn unix_millis() -> u128 {
     SystemTime::now()
@@ -199,6 +254,39 @@ pub(crate) fn fresh_snapshot_path(dir: &Path, prefix: &str) -> PathBuf {
 // Motor de ejecución: pre-snapshot automático + ejecución guardada
 // ---------------------------------------------------------------------------
 
+/// Env del modo de pre-snapshot de las ops SIMPLES destructivas (Fase 5 §A):
+/// `BOT_EDICION_PRESNAPSHOT=full|minimal`, default `full` (comportamiento
+/// histórico). Ver el doc del módulo para qué NO cubre el modo minimal.
+const PRESNAPSHOT_ENV: &str = "BOT_EDICION_PRESNAPSHOT";
+
+/// Modo de pre-snapshot de las ops SIMPLES destructivas (Fase 5 §A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PreSnapshotMode {
+    /// Servidor ENTERO (comportamiento histórico; default).
+    #[default]
+    Full,
+    /// Sólo la rebanada de la op ([`PendingOp::capture_scope`] →
+    /// [`capture_scoped`]).
+    Minimal,
+}
+
+/// Variante PURA de [`presnapshot_mode`] (unit-testeable sin carreras de
+/// env, patrón de `test_mode_enabled_from`): SOLO el valor exacto
+/// `minimal` (tras recortar espacios) activa el modo parcial; ausente,
+/// vacío, `full` o CUALQUIER OTRA grafía → `Full` (fail-safe: una env mal
+/// escrita nunca cambia el comportamiento por sorpresa).
+fn presnapshot_mode_from(env_value: Option<&str>) -> PreSnapshotMode {
+    match env_value.map(str::trim) {
+        Some("minimal") => PreSnapshotMode::Minimal,
+        _ => PreSnapshotMode::Full,
+    }
+}
+
+/// Modo de pre-snapshot según `BOT_EDICION_PRESNAPSHOT` (default `Full`).
+fn presnapshot_mode() -> PreSnapshotMode {
+    presnapshot_mode_from(std::env::var(PRESNAPSHOT_ENV).ok().as_deref())
+}
+
 /// Resultado de ejecutar un [`PendingOp`] (motor de las destructivas).
 #[derive(Debug, Clone)]
 pub struct OpExecution {
@@ -216,11 +304,21 @@ pub struct OpExecution {
 /// Mismo contrato que el [`Executor`] de bed-core: si la captura o la
 /// escritura fallan, la destructiva NO se toca (nunca se ejecuta nada sin
 /// su backup). Devuelve el nombre del fichero escrito.
+///
+/// Fase 5 §A: con `BOT_EDICION_PRESNAPSHOT=minimal` captura SOLO la
+/// rebanada de `op` ([`capture_scoped`], 1-4 comandos); el default (y
+/// cualquier valor no reconocido) captura el servidor ENTERO
+/// ([`capture`], comportamiento histórico). El nombre del fichero es el
+/// mismo en ambos modos.
 async fn write_auto_snapshot(
     api: &impl SnapshotSource,
+    op: &PendingOp,
     snapshots_dir: &Path,
 ) -> Result<String, ApiError> {
-    let snapshot = capture(api).await?;
+    let snapshot = match presnapshot_mode() {
+        PreSnapshotMode::Minimal => capture_scoped(api, &op.capture_scope()).await?,
+        PreSnapshotMode::Full => capture(api).await?,
+    };
     let text = snapshot.to_json().map_err(|error| {
         ApiError::Inconsistent(format!("serializing the pre-snapshot: {error}"))
     })?;
@@ -263,7 +361,7 @@ pub async fn execute_op<T: SnapshotSource + Clone>(
     }
 
     // Ops simples: pre-snapshot aquí + UNA llamada guardada.
-    let auto_snapshot = write_auto_snapshot(api, snapshots_dir).await?;
+    let auto_snapshot = write_auto_snapshot(api, op, snapshots_dir).await?;
     let executed: Result<Value, ApiError> = match op {
         PendingOp::ChannelDelete { cid, name, force } => api
             .delete_channel(*cid, *force)
@@ -2765,6 +2863,7 @@ impl BotServer {
 mod tests {
     use bed_core::fake::FakeServer;
     use bed_core::guards::{GuardConfig, GuardedApi};
+    use bed_core::model::ClientRef;
     use bed_core::planner::{PlanOp, PlanStep};
     use bed_core::snapshot::Snapshot;
 
@@ -2827,9 +2926,11 @@ mod tests {
 
     /// `execute_op` de una op simple: ejecuta, escribe EXACTAMENTE un
     /// `auto-*.json` ANTES (pre-snapshot del ANTES) y la salida nombra el
-    /// fichero.
+    /// fichero. (Fase 5 §A: bajo el cerrojo de la env del flag para no ver
+    /// un modo `minimal` filtrado por otro test que la fije.)
     #[tokio::test]
     async fn destructiva_simple_ejecuta_y_deja_auto_snapshot() {
+        let _guard = presnapshot_env_lock().lock().await;
         let fake = FakeServer::new();
         let api = GuardedApi::new(fake.clone(), guard_config());
         let dir = TempDir::new("simple-auto");
@@ -2931,6 +3032,7 @@ mod tests {
     /// el fichero recién escrito se retira).
     #[tokio::test]
     async fn g1_bloquea_el_borrado_del_default_sin_auto_snapshot() {
+        let _guard = presnapshot_env_lock().lock().await;
         let fake = FakeServer::new();
         let api = GuardedApi::new(fake.clone(), guard_config());
         let dir = TempDir::new("g1-default");
@@ -2959,6 +3061,7 @@ mod tests {
     /// sin auto-snapshot.
     #[tokio::test]
     async fn g2_bloquea_el_borrado_del_protegido_sin_auto_snapshot() {
+        let _guard = presnapshot_env_lock().lock().await;
         let fake = FakeServer::new();
         let api = GuardedApi::new(fake.clone(), guard_config());
         let dir = TempDir::new("g2-protegido");
@@ -3105,6 +3208,394 @@ mod tests {
         let name = manual.file_name().unwrap().to_string_lossy().into_owned();
         assert!(millis_of_name(&name).is_some(), "{name}");
         assert!(!name.starts_with("auto-"), "manual sin el prefijo: {name}");
+    }
+
+    // ---- Fase 5 §A: pre-snapshot PARCIAL (flag + restore de un parcial) ----
+
+    /// Cerrojo para tocar `BOT_EDICION_PRESNAPSHOT` desde los tests (misma
+    /// receta que `perf_env_lock`): mutar la env no es thread-safe y los
+    /// tests corren en paralelo — los que EJECUTAN ops destructivas lo toman
+    /// para no ver un modo `minimal` filtrado por otro que lo esté fijando.
+    /// `tokio::sync::Mutex` a propósito: el flag test lo sostiene A TRAVÉS
+    /// de un `await`.
+    fn presnapshot_env_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    /// Fija/restaura la env del flag durante un test (RAII: un panic a mitad
+    /// no filtra `minimal` al resto del binario). Usar BAJO
+    /// [`presnapshot_env_lock`].
+    struct PresnapshotEnv;
+
+    impl PresnapshotEnv {
+        /// Deja la env SIN el flag (modo full explícito para el test).
+        fn full() -> Self {
+            unsafe { std::env::remove_var(PRESNAPSHOT_ENV) };
+            Self
+        }
+
+        /// Fija `BOT_EDICION_PRESNAPSHOT=minimal`.
+        fn minimal() -> Self {
+            unsafe { std::env::set_var(PRESNAPSHOT_ENV, "minimal") };
+            Self
+        }
+    }
+
+    impl Drop for PresnapshotEnv {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var(PRESNAPSHOT_ENV) };
+        }
+    }
+
+    /// Sólo el valor EXACTO `minimal` (tras recortar) activa el modo parcial;
+    /// ausente/vacío/`full`/cualquier otra grafía → Full (fail-safe).
+    #[test]
+    fn presnapshot_mode_solo_el_valor_exacto_minimal() {
+        use super::PreSnapshotMode as M;
+        assert_eq!(presnapshot_mode_from(None), M::Full, "ausente → full");
+        assert_eq!(presnapshot_mode_from(Some("")), M::Full);
+        assert_eq!(presnapshot_mode_from(Some("  ")), M::Full);
+        assert_eq!(presnapshot_mode_from(Some("full")), M::Full);
+        assert_eq!(presnapshot_mode_from(Some("FULL")), M::Full);
+        assert_eq!(presnapshot_mode_from(Some("Minimal")), M::Full, "estricto");
+        assert_eq!(
+            presnapshot_mode_from(Some("parcial")),
+            M::Full,
+            "desconocido"
+        );
+        assert_eq!(presnapshot_mode_from(Some("minimal")), M::Minimal);
+        assert_eq!(
+            presnapshot_mode_from(Some(" minimal ")),
+            M::Minimal,
+            "recorta"
+        );
+    }
+
+    /// `PendingOp::capture_scope` mapea CADA op a su rebanada (Fase 5 §A):
+    /// los ids/nombres ya resueltos viajan al ámbito; `Plan` → Full (el
+    /// executor captura SIEMPRE full).
+    #[test]
+    fn pending_op_capture_scope_mapea_cada_op() {
+        use bed_core::snapshot::CaptureScope as S;
+        assert_eq!(
+            PendingOp::ChannelDelete {
+                cid: 7,
+                name: "x".into(),
+                force: false
+            }
+            .capture_scope(),
+            S::ChannelDelete { cid: 7 }
+        );
+        assert_eq!(
+            PendingOp::GroupDelete {
+                kind: GroupKind::Channel,
+                id: 13,
+                name: "Operator".into(),
+                force: false
+            }
+            .capture_scope(),
+            S::GroupDelete {
+                kind: GroupKind::Channel,
+                id: 13,
+                name: "Operator".into()
+            }
+        );
+        assert_eq!(
+            PendingOp::GroupRemoveClient {
+                sgid: 20,
+                group_name: "VIP".into(),
+                cldbid: 2,
+                nickname: "Alicia".into()
+            }
+            .capture_scope(),
+            S::GroupRemoveClient {
+                sgid: 20,
+                name: "VIP".into()
+            }
+        );
+        assert_eq!(
+            PendingOp::PermRemove {
+                target: PermTarget::Client { cldbid: 5 },
+                names: vec!["b_video_screen".into()],
+            }
+            .capture_scope(),
+            S::PermRemove {
+                target: PermTarget::Client { cldbid: 5 },
+                names: vec!["b_video_screen".into()],
+            }
+        );
+        assert_eq!(
+            PendingOp::TokenDelete {
+                token: "t".into(),
+                kind: GroupKind::Server,
+                group_id: 9,
+                description: String::new(),
+            }
+            .capture_scope(),
+            S::TokenDelete
+        );
+        assert_eq!(
+            PendingOp::ServerEdit {
+                props: BTreeMap::new(),
+            }
+            .capture_scope(),
+            S::ServerEdit
+        );
+        assert_eq!(
+            PendingOp::Plan { plan: plan_vacio() }.capture_scope(),
+            S::Full,
+            "los planes multi-paso capturan SIEMPRE full (executor)"
+        );
+    }
+
+    /// Plan mínimo determinista para el mapping de ámbito.
+    fn plan_vacio() -> ChangePlan {
+        ChangePlan {
+            plan_id: "unit".to_owned(),
+            plan_hash: "unit".to_owned(),
+            created_at: 0,
+            steps: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    /// El flag por env: sin la env (default) el auto-snapshot es COMPLETO
+    /// (`scope` ausente); con `minimal` es la REBANADA (scope +
+    /// `server_groups[0]`, resto vacío) y la op se ejecuta IGUAL.
+    #[tokio::test]
+    async fn flag_presnapshot_minimal_escribe_rebanada_y_default_escribe_full() {
+        let _guard = presnapshot_env_lock().lock().await;
+        let fake = FakeServer::new();
+        fake.add_group(bed_core::model::Group {
+            kind: GroupKind::Server,
+            id: 20,
+            name: "[mcp-test] VIP".into(),
+            type_: Some(1),
+        });
+        fake.add_client(ClientRef {
+            cldbid: 2,
+            clid: Some(2),
+            nickname: "Alicia".into(),
+            uid: None,
+            server_groups: vec![20],
+            channel_group: None,
+            channel: None,
+        });
+        let api = GuardedApi::new(fake.clone(), guard_config());
+        let dir = TempDir::new("flag-presnapshot");
+        let op = PendingOp::GroupRemoveClient {
+            sgid: 20,
+            group_name: "[mcp-test] VIP".to_owned(),
+            cldbid: 2,
+            nickname: "Alicia".to_owned(),
+        };
+
+        // Default (sin la env): captura COMPLETA — scope ausente, árbol de
+        // canales y grupos enteros.
+        let _env = PresnapshotEnv::full();
+        let out = execute_op(&api, &op, dir.path())
+            .await
+            .expect("ejecutar (full)");
+        let full = leer_snapshot(&dir, out.auto_snapshot.as_deref().expect("nombre full"));
+        assert_eq!(full.scope, None, "el full histórico no escribe scope");
+        assert!(!full.channels.is_empty(), "full: canales presentes");
+        assert!(full.server_groups.len() > 1, "full: grupos presentes");
+        assert!(
+            !api.server_groups_by_client(2)
+                .await
+                .expect("grupos de Alicia")
+                .contains(&20),
+            "la op se ejecutó igual"
+        );
+        // Repone a Alicia para repetir la op en modo minimal.
+        api.set_server_group_member(20, 2, true)
+            .await
+            .expect("reponer a Alicia");
+
+        // minimal: SOLO la rebanada.
+        let _env = PresnapshotEnv::minimal();
+        let out = execute_op(&api, &op, dir.path())
+            .await
+            .expect("ejecutar (minimal)");
+        let partial = leer_snapshot(&dir, out.auto_snapshot.as_deref().expect("nombre minimal"));
+        assert_eq!(
+            partial.scope.as_deref(),
+            Some("minimal:group_remove_client")
+        );
+        assert_eq!(partial.server_groups.len(), 1);
+        assert_eq!(partial.server_groups[0].id, 20);
+        assert_eq!(partial.server_groups[0].name, "[mcp-test] VIP");
+        // La rebanada es del ANTES (Alicia aún era miembro)…
+        assert_eq!(partial.server_groups[0].members.len(), 1);
+        assert_eq!(partial.server_groups[0].members[0].cldbid, 2);
+        // …y las secciones masivas NO se capturan.
+        assert!(partial.channels.is_empty());
+        assert!(partial.channel_groups.is_empty());
+        assert!(partial.assignments.is_empty());
+        assert!(partial.client_perms.is_empty());
+        assert!(partial.channel_client_perms.is_empty());
+        // La op SÍ se ejecutó (el modo del pre-snapshot no la cambia).
+        assert!(
+            !api.server_groups_by_client(2)
+                .await
+                .expect("grupos de Alicia")
+                .contains(&20),
+            "la op se ejecutó también en minimal"
+        );
+    }
+
+    /// Carga el snapshot `auto-*.json` de `dir` (para inspeccionar qué
+    /// escribió `write_auto_snapshot`).
+    fn leer_snapshot(dir: &TempDir, name: &str) -> Snapshot {
+        Snapshot::from_json(
+            &std::fs::read_to_string(dir.path().join(name))
+                .unwrap_or_else(|e| panic!("leer {name}: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("parsear {name}: {e}"))
+    }
+
+    /// Restaurar un snapshot `minimal:group_remove_client` REASIGNA la
+    /// membresía quitada y NO toca nada más (FakeServer, sin red): el flujo
+    /// completo de `snapshot_restore` (cargar → current → [`restore_target`]
+    /// → diff → plan → ejecutar con el Executor), comprobado contra una
+    /// captura full del estado BASE.
+    #[tokio::test]
+    async fn restore_de_un_minimal_group_remove_client_reasigna_y_no_toca_nada_mas() {
+        use bed_core::diff::diff as diff_snapshots;
+        use bed_core::planner::plan_from_diff;
+        use bed_core::snapshot::restore_target;
+
+        let fake = FakeServer::new();
+        // Grupo no protegido (el 9 sí: G2/G3 intactos) con dos miembros y un
+        // permiso; un canal con permisos para asegurar que nada más se toca.
+        fake.add_group(bed_core::model::Group {
+            kind: GroupKind::Server,
+            id: 20,
+            name: "[mcp-test] VIP".into(),
+            type_: Some(1),
+        });
+        fake.add_client(ClientRef {
+            cldbid: 2,
+            clid: Some(2),
+            nickname: "Alicia".into(),
+            uid: None,
+            server_groups: vec![20],
+            channel_group: None,
+            channel: None,
+        });
+        fake.add_client(ClientRef {
+            cldbid: 3,
+            clid: Some(3),
+            nickname: "Dana".into(),
+            uid: None,
+            server_groups: vec![20],
+            channel_group: None,
+            channel: None,
+        });
+        fake.set_perms(
+            PermTarget::ServerGroup { sgid: 20 },
+            vec![bed_core::model::PermEntry {
+                name: "i_client_talk_power".into(),
+                id: None,
+                value: PermValue::Int(25),
+                negated: false,
+                skip: false,
+            }],
+        );
+        fake.add_channel(Channel {
+            cid: 30,
+            parent: None,
+            order: None,
+            name: "[mcp-test] Sala".into(),
+            props: ChannelProps {
+                flag_permanent: Some(true),
+                topic: Some("[mcp-test] tema".into()),
+                ..ChannelProps::default()
+            },
+        });
+        fake.set_perms(
+            PermTarget::Channel { cid: 30 },
+            vec![bed_core::model::PermEntry {
+                name: "i_channel_needed_talk_power".into(),
+                id: None,
+                value: PermValue::Int(10),
+                negated: false,
+                skip: false,
+            }],
+        );
+        let api = GuardedApi::new(fake.clone(), guard_config());
+        let dir = TempDir::new("restore-minimal");
+
+        // Estado BASE (pre-op): la captura final debe ser IGUAL a ésta.
+        let mut before = capture(&api).await.expect("baseline");
+        before.captured_at = 0;
+
+        // 1) Pre-snapshot PARCIAL de la op (lo que escribe el flag minimal)
+        //    a disco, con el mismo nombre auto-<millis>-<seq>.json.
+        let partial = capture_scoped(
+            &api,
+            &CaptureScope::GroupRemoveClient {
+                sgid: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("parcial");
+        assert_eq!(
+            partial.scope.as_deref(),
+            Some("minimal:group_remove_client")
+        );
+        let path = fresh_snapshot_path(dir.path(), "auto-");
+        atomic_write(&path, partial.to_json().expect("json").as_bytes())
+            .expect("escribir el parcial");
+
+        // 2) La destructiva: quitar a Alicia del grupo.
+        api.set_server_group_member(20, 2, false)
+            .await
+            .expect("quitar a Alicia");
+        assert!(
+            !api.server_groups_by_client(2)
+                .await
+                .expect("grupos de Alicia")
+                .contains(&20),
+            "Alicia fuera del grupo"
+        );
+
+        // 3) RESTORE del parcial (el camino de snapshot_restore con el
+        //    lift): cargar → capturar current → restore_target → diff →
+        //    plan (guards estáticos en la construcción).
+        let target = Snapshot::from_json(&std::fs::read_to_string(&path).expect("leer el parcial"))
+            .expect("parsear el parcial");
+        let current = capture(&api).await.expect("current");
+        let lifted = restore_target(&current, &target);
+        let delta = diff_snapshots(&current, &lifted);
+        let plan = plan_from_diff(&delta, &current, &guard_config()).expect("plan del restore");
+        // El plan SOLO re-añade la membresía quitada: UN paso, nada más.
+        assert_eq!(plan.steps.len(), 1, "plan: {}", plan.render());
+        assert!(
+            matches!(plan.steps[0].op, PlanOp::AddGroupMember { .. }),
+            "el único paso re-asigna la membresía: {}",
+            plan.render()
+        );
+
+        // 4) Ejecutarlo por el camino REAL (PendingOp::Plan → Executor, con
+        //    SU pre-snapshot full — como hace snapshot_restore).
+        execute_op(&api, &PendingOp::Plan { plan }, dir.path())
+            .await
+            .expect("restaurar");
+
+        // 5) Alicia vuelve al grupo…
+        let groups = api
+            .server_groups_by_client(2)
+            .await
+            .expect("grupos de Alicia");
+        assert!(groups.contains(&20), "Alicia re-asignada: {groups:?}");
+        // …y NADA más cambió: la captura post-restore ES la base (salvo el
+        // reloj): mismos canales, grupos, permisos y membresías.
+        let mut after = capture(&api).await.expect("post-restore");
+        after.captured_at = 0;
+        assert_eq!(before, after, "sólo la rebanada se restauró");
     }
 
     // ---- resolve_target: forma plana + legado tolerante (T2) ----

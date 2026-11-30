@@ -8,6 +8,11 @@
 //! Esquema JSON v1 (claves en inglés):
 //! - `schema_version`: 1
 //! - `captured_at`: segundos Unix de la captura
+//! - `scope`: OPCIONAL (Fase 5 §A): ausente = captura COMPLETA (histórico;
+//!   [`capture`] jamás lo escribe); `"minimal:<op>"` = captura PARCIAL, la
+//!   rebanada que basta para revertir ESA operación (ver [`CaptureScope`] y
+//!   [`restore_target`]). Retrocompatible: los snapshots viejos (sin la
+//!   clave) cargan como completas.
 //! - `server`: [`ServerInfo`] (`version`, `platform`, `name`, `welcome`,
 //!   `properties`)
 //! - `channels[]`: `{cid, parent, order, name, props, perms}` — nivel 3
@@ -47,14 +52,53 @@
 //! - `channel_group_assignments` se deriva de `(channel_group, channel)` de
 //!   los conectados; requiere ambos presentes.
 //! - sgid desconocido → lista vacía (el real devolvería 2560).
+//!
+//! # Fase 5 §A — pre-snapshots PARCIALES (`capture_scoped`)
+//!
+//! Cada destructiva captura un pre-snapshot ANTES de ejecutarse; capturar
+//! el servidor ENTERO ([`capture`]) cuesta O(entidades) comandos (~460 en
+//! tamaño L ⇒ ~117 s a 4 cmd/s, de los cuales la op en sí son <1 s).
+//! [`capture_scoped`] captura SOLO la rebanada necesaria para revertir ESA
+//! operación, detrás del flag `BOT_EDICION_PRESNAPSHOT` (bot-edicion; el
+//! default `full` conserva el comportamiento histórico). Comandos por op
+//! (FakeServer/live: `channels()`/`clients()` salen del Book = 0 comandos):
+//!
+//! | Ámbito | Comandos | Sección rellena |
+//! |---|---|---|
+//! | `GroupRemoveClient` | 3: `serverinfo` + `permlist` + `servergroupclientlist` | `server_groups[0]` |
+//! | `GroupDelete` (server) | 4: + `servergrouplist` (el `type` para recrear) | `server_groups[0]` |
+//! | `GroupDelete` (channel) | 3: `serverinfo` + `channelgrouplist` + `permlist` | `channel_groups[0]` |
+//! | `PermRemove` (grupo) | 3: `serverinfo` + `permlist` + grouplist (nombre) | sección del grupo |
+//! | `PermRemove` (canal) | 2: `serverinfo` + `permlist` (+ Book) | `channels[0]` |
+//! | `PermRemove` (cliente) | 2-3: `serverinfo` + `permlist` (+ `clientdbinfo` si offline) | `client_perms[0]` |
+//! | `PermRemove` (canal-cliente) | 2: `serverinfo` + `permlist` | `channel_client_perms[0]` |
+//! | `ChannelDelete` | 1 + N: `serverinfo` + N × `permlist` del subárbol | `channels` (subárbol) |
+//! | `TokenDelete` | 1: `serverinfo` (contexto; nada reversible) | — |
+//! | `ServerEdit` | 1: `serverinfo` | `server` |
+//!
+//! Las secciones masivas de ámbito de clientes (`assignments`,
+//! `client_perms`/`channel_client_perms` en bloque) NO se capturan en modo
+//! parcial salvo que la op lo necesite. Entidad desaparecida a mitad de
+//! captura ⇒ [`ApiError::Inconsistent`] (fail-closed: la destructiva NO se
+//! ejecuta sin su backup).
+//!
+//! **Restauración de un parcial:** un [`crate::diff::diff`] directo contra
+//! un parcial vería sus secciones vacías como «todo borrado» (semántica del
+//! restore exacto). [`restore_target`] sobrepone la rebanada sobre el
+//! estado VIVO (`current`) para que el diff sólo vea ESA rebanada:
+//! restaurar un parcial restaura la rebanada y NO toca nada más. Un restore
+//! de una captura COMPLETA con secciones vacías ya se toleraba (la captura
+//! las deja vacías cuando el servidor responde 1281: servidor vacío, no
+//! parcial).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bed_conn::error::TsError;
 
 use crate::api::{ApiError, ServerApi, ServerInfo};
+use crate::catalog::Catalog;
 use crate::fake::FakeServer;
-use crate::model::{ChannelProps, ClientRef, PermEntry, PermTarget};
+use crate::model::{ChannelProps, ClientRef, Group, GroupKind, PermEntry, PermTarget};
 
 /// Asignación de grupo de canal a un cliente en un canal (fila de
 /// `channelgroupclientlist` en el servidor real).
@@ -182,11 +226,33 @@ pub struct Snapshot {
     /// Permisos cliente-en-canal (nivel 5) para los pares capturados.
     #[serde(default)]
     pub channel_client_perms: Vec<ChannelClientPerms>,
+    /// EN: capture scope — `None` (or `"full"`) = FULL capture (the
+    /// historical behavior; [`capture`] never writes it); `Some("minimal:<op>")`
+    /// = PARTIAL capture of the slice that reverts THAT operation (Fase 5
+    /// §A, [`CaptureScope`]). Additive field with `#[serde(default)]`: old
+    /// snapshots load unchanged.
+    /// ES: ámbito de la captura — `None` (o `"full"`) = captura COMPLETA
+    /// (histórico; [`capture`] jamás lo escribe); `Some("minimal:<op>")` =
+    /// captura PARCIAL de la rebanada que revierte ESA operación (Fase 5
+    /// §A, [`CaptureScope`]). Campo aditivo con `#[serde(default)]`: los
+    /// snapshots viejos cargan igual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl Snapshot {
     /// Versión actual del esquema JSON.
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// EN: is this a PARTIAL capture (a `minimal:<op>` slice, Fase 5 §A)?
+    /// `None`/`"full"` = full capture.
+    /// ES: ¿captura PARCIAL (una rebanada `minimal:<op>`, Fase 5 §A)?
+    /// `None`/`"full"` = captura completa.
+    pub fn is_partial(&self) -> bool {
+        self.scope
+            .as_deref()
+            .is_some_and(|s| s.starts_with(MINIMAL_SCOPE_PREFIX))
+    }
 
     /// JSON compacto (formato de disco).
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -426,6 +492,9 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
         schema_version: Snapshot::SCHEMA_VERSION,
         captured_at: unix_now(),
         server,
+        // Histórico: la captura COMPLETA no escribe `scope` (el JSON de los
+        // snapshots full es byte-idéntico al de antes de Fase 5 §A).
+        scope: None,
         channels,
         server_groups,
         channel_groups,
@@ -438,6 +507,617 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
 /// ¿Es el error 1281/`TsError::Empty` (resultado vacío — caso normal)?
 fn is_empty_result(e: &ApiError) -> bool {
     matches!(e, ApiError::Server(TsError::Empty { .. }))
+}
+
+// ------------------------------------------------ Fase 5 §A: scope ----
+
+/// Prefijo de las etiquetas de captura PARCIAL ([`Snapshot::scope`]).
+const MINIMAL_SCOPE_PREFIX: &str = "minimal:";
+
+/// EN: what a destructive operation's AUTOMATIC pre-snapshot must capture
+/// (performance plan Phase 5 §A). `Full` = the WHOLE server ([`capture`],
+/// the historical behavior). Every other variant is a MINIMAL slice: just
+/// enough to revert THAT operation via `snapshot_restore` (see
+/// [`restore_target`]); `Snapshot::scope` records which slice. Identity
+/// fields (names) come already resolved from the operation's plan so the
+/// slice never re-resolves anything and the restore's diff can pair groups
+/// by NAME (their stable key).
+/// ES: lo que el pre-snapshot AUTOMÁTICO de una destructiva debe capturar
+/// (plan de rendimiento Fase 5 §A). `Full` = el servidor ENTERO
+/// ([`capture`], el comportamiento histórico). El resto son REBANADAS
+/// mínimas: justo lo necesario para revertir ESA operación con
+/// `snapshot_restore` (ver [`restore_target`]); `Snapshot::scope` documenta
+/// cuál. Los campos de identidad (nombres) vienen ya resueltos del plan de
+/// la op: la rebanada no re-resuelve nada y el diff del restore empareja
+/// grupos por NOMBRE (su clave estable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureScope {
+    /// Servidor entero ([`capture`]; `scope` queda `None` — histórico).
+    Full,
+    /// `group_remove_client`: miembros actuales + permisos del grupo →
+    /// `server_groups[0]` (revertir = re-añadir la membresía quitada y
+    /// reponer los permisos del grupo).
+    GroupRemoveClient {
+        /// Grupo afectado (sgid).
+        sgid: u32,
+        /// Nombre RESUELTO del grupo (clave de emparejamiento del diff).
+        name: String,
+    },
+    /// `group_delete`: permisos + miembros del grupo → la sección de su kind
+    /// (revertir = recrear el grupo con su contenido; el `type` se lee aquí
+    /// porque `create_group` lo necesita). Los miembros de grupos de CANAL
+    /// viven en `assignments` (por diseño) y NO se capturan.
+    GroupDelete {
+        kind: GroupKind,
+        id: u32,
+        name: String,
+    },
+    /// `perm_remove`: permisos ACTUALES del destino, FILTRADOS a los `names`
+    /// que se van a quitar (revertir = reponer esos valores; el filtro es
+    /// LOCAL — el `permlist` del destino ya trae todos).
+    PermRemove {
+        target: PermTarget,
+        names: Vec<String>,
+    },
+    /// `channel_delete`: el subárbol del canal (props + permisos, hijos
+    /// incluidos — el árbol `channels()` ya vive en el Book, así que los
+    /// hijos son baratos: 1 `permlist` por canal).
+    ChannelDelete { cid: u32 },
+    /// `token_delete`: NADA reversible (los tokens son secretos de runtime
+    /// que el snapshot JAMÁS captura) — `server_info` documenta el contexto;
+    /// restaurarlo es un no-op.
+    TokenDelete,
+    /// `server_edit`: ajustes del servidor (`server_info`, 1 comando;
+    /// revertir = reponer los valores viejos).
+    ServerEdit,
+}
+
+impl CaptureScope {
+    /// EN: scope label for [`Snapshot::scope`]: `"full"` or
+    /// `"minimal:<op>"` (what [`restore_target`] reads to lift the slice).
+    /// ES: etiqueta de ámbito para [`Snapshot::scope`]: `"full"` o
+    /// `"minimal:<op>"` (la que lee [`restore_target`] para levantar la
+    /// rebanada).
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            CaptureScope::Full => "full",
+            CaptureScope::GroupRemoveClient { .. } => "minimal:group_remove_client",
+            CaptureScope::GroupDelete { .. } => "minimal:group_delete",
+            CaptureScope::PermRemove { .. } => "minimal:perm_remove",
+            CaptureScope::ChannelDelete { .. } => "minimal:channel_delete",
+            CaptureScope::TokenDelete => "minimal:token_delete",
+            CaptureScope::ServerEdit => "minimal:server_edit",
+        }
+    }
+}
+
+/// EN: capture ONLY the slice needed to revert the operation of `scope`
+/// (performance plan Phase 5 §A). Reuses [`capture`]'s section helpers and
+/// its 1281 tolerance; [`Snapshot::scope`] records the slice. Never touches
+/// the client-scope sections in bulk (`assignments` / `client_perms` /
+/// `channel_client_perms`) unless the operation needs them.
+/// ES: captura SOLO la rebanada necesaria para revertir la operación del
+/// `scope` (plan de rendimiento Fase 5 §A). Reutiliza los helpers de sección
+/// de [`capture`] y su tolerancia al 1281; [`Snapshot::scope`] documenta la
+/// rebanada. Jamás toca en bloque las secciones de ámbito de clientes
+/// (`assignments` / `client_perms` / `channel_client_perms`) salvo que la op
+/// las necesite.
+///
+/// * `Full` → delega en [`capture`] (JSON idéntico al histórico).
+/// * El resto: `server_info` (1 comando; campo requerido del esquema y
+///   contexto del momento) + la sección de la rebanada. Una entidad que
+///   desapareció a mitad de captura ⇒ [`ApiError::Inconsistent`]
+///   (fail-closed: la destructiva NO se ejecuta sin su backup).
+///
+/// Comandos esperados por op: la tabla del doc del módulo.
+pub async fn capture_scoped(
+    api: &impl SnapshotSource,
+    scope: &CaptureScope,
+) -> Result<Snapshot, ApiError> {
+    match scope {
+        // Full: comportamiento histórico SIN tocar (mismos comandos, mismo
+        // JSON — `scope` ausente).
+        CaptureScope::Full => capture(api).await,
+        CaptureScope::GroupRemoveClient { sgid, name } => {
+            let mut snap = partial_base(api, scope.label()).await?;
+            let perms = perms_or_empty(api, &PermTarget::ServerGroup { sgid: *sgid }).await?;
+            let members = match api.group_members(*sgid).await {
+                Ok(members) => members,
+                Err(e) if is_empty_result(&e) => Vec::new(),
+                Err(e) => return Err(e),
+            };
+            snap.server_groups.push(GroupSnapshot {
+                id: *sgid,
+                name: name.clone(),
+                // La op no toca el type: `restore_target` conserva el vivo.
+                type_: None,
+                perms,
+                members: members.into_iter().map(member_of).collect(),
+            });
+            scoped_done(scope.label());
+            Ok(snap)
+        }
+        CaptureScope::GroupDelete { kind, id, name } => {
+            let mut snap = partial_base(api, scope.label()).await?;
+            // El type del grupo lo necesita el `create_group` del restore.
+            let group = group_of(api, *kind, *id).await?;
+            let perms = perms_or_empty(api, &group_target(*kind, *id)).await?;
+            let members = match *kind {
+                // Miembros de grupos de canal → assignments (por diseño).
+                GroupKind::Channel => Vec::new(),
+                GroupKind::Server => match api.group_members(*id).await {
+                    Ok(members) => members,
+                    Err(e) if is_empty_result(&e) => Vec::new(),
+                    Err(e) => return Err(e),
+                },
+            };
+            let entry = GroupSnapshot {
+                id: *id,
+                name: name.clone(),
+                type_: group.type_,
+                perms,
+                members: members.into_iter().map(member_of).collect(),
+            };
+            match *kind {
+                GroupKind::Server => snap.server_groups.push(entry),
+                GroupKind::Channel => snap.channel_groups.push(entry),
+            }
+            scoped_done(scope.label());
+            Ok(snap)
+        }
+        CaptureScope::PermRemove { target, names } => {
+            let mut snap = partial_base(api, scope.label()).await?;
+            // 1 comando: el permlist del destino trae TODOS sus permisos; el
+            // filtro a `names` es local (0 comandos extra).
+            let current = perms_or_empty(api, target).await?;
+            let wanted: BTreeSet<String> = names.iter().map(|n| Catalog::normalize(n)).collect();
+            let perms: Vec<PermEntry> = current
+                .into_iter()
+                .filter(|e| wanted.contains(&Catalog::normalize(&e.name)))
+                .collect();
+            match target {
+                PermTarget::ServerGroup { sgid } => {
+                    // Nombre resuelto con el grouplist (clave del diff).
+                    let group = group_of(api, GroupKind::Server, *sgid).await?;
+                    snap.server_groups.push(GroupSnapshot {
+                        id: *sgid,
+                        name: group.name,
+                        type_: None,
+                        perms,
+                        members: Vec::new(),
+                    });
+                }
+                PermTarget::ChannelGroup { cgid } => {
+                    let group = group_of(api, GroupKind::Channel, *cgid).await?;
+                    snap.channel_groups.push(GroupSnapshot {
+                        id: *cgid,
+                        name: group.name,
+                        type_: None,
+                        perms,
+                        members: Vec::new(),
+                    });
+                }
+                PermTarget::Channel { cid } => {
+                    // Props/árbol del Book (0 comandos).
+                    let channel = channel_of(api, *cid).await?;
+                    snap.channels.push(channel_snapshot_of(&channel, perms));
+                }
+                PermTarget::Client { cldbid } => {
+                    let nickname = nickname_of(api, *cldbid).await?;
+                    snap.client_perms.push(ClientPerms {
+                        cldbid: *cldbid,
+                        nickname,
+                        perms,
+                    });
+                }
+                PermTarget::ChannelClient { cid, cldbid } => {
+                    snap.channel_client_perms.push(ChannelClientPerms {
+                        cid: *cid,
+                        cldbid: *cldbid,
+                        perms,
+                    });
+                }
+            }
+            scoped_done(scope.label());
+            Ok(snap)
+        }
+        CaptureScope::ChannelDelete { cid } => {
+            let mut snap = partial_base(api, scope.label()).await?;
+            let channels = api.channels().await?; // Book: 0 comandos
+            if !channels.iter().any(|c| c.cid == *cid) {
+                return Err(vanished("channel", *cid));
+            }
+            // Subárbol (hijos incluidos: el árbol entero ya está en memoria).
+            let mut subtree: BTreeSet<u32> = BTreeSet::from([*cid]);
+            loop {
+                let mut grew = false;
+                for ch in &channels {
+                    if let Some(parent) = ch.parent
+                        && subtree.contains(&parent)
+                        && subtree.insert(ch.cid)
+                    {
+                        grew = true;
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+            let mut rows: Vec<&crate::model::Channel> = channels
+                .iter()
+                .filter(|c| subtree.contains(&c.cid))
+                .collect();
+            rows.sort_by_key(|c| c.cid);
+            for ch in rows {
+                let perms = perms_or_empty(api, &PermTarget::Channel { cid: ch.cid }).await?;
+                snap.channels.push(channel_snapshot_of(ch, perms));
+            }
+            scoped_done(scope.label());
+            Ok(snap)
+        }
+        // Nada reversible: los tokens NO se capturan (secretos de runtime);
+        // server_info basta para documentar el contexto.
+        CaptureScope::TokenDelete => {
+            let snap = partial_base(api, scope.label()).await?;
+            scoped_done(scope.label());
+            Ok(snap)
+        }
+        // Ajustes del servidor: server_info ES la rebanada.
+        CaptureScope::ServerEdit => {
+            let snap = partial_base(api, scope.label()).await?;
+            scoped_done(scope.label());
+            Ok(snap)
+        }
+    }
+}
+
+/// Base de una captura PARCIAL: `server_info` (1 comando — campo requerido
+/// del esquema y contexto del momento) + TODAS las secciones vacías + scope.
+async fn partial_base(api: &impl SnapshotSource, label: &str) -> Result<Snapshot, ApiError> {
+    let server = api.server_info().await?;
+    Ok(Snapshot {
+        schema_version: Snapshot::SCHEMA_VERSION,
+        captured_at: unix_now(),
+        server,
+        scope: Some(label.to_owned()),
+        channels: Vec::new(),
+        server_groups: Vec::new(),
+        channel_groups: Vec::new(),
+        assignments: Vec::new(),
+        client_perms: Vec::new(),
+        channel_client_perms: Vec::new(),
+    })
+}
+
+/// Línea `perf` de una rebanada (mismo target que `capture_sections`, para
+/// filtrarlas juntas y medir el A/B de Fase 5).
+fn scoped_done(label: &str) {
+    tracing::info!(target: "perf", scope = label, "capture_scoped");
+}
+
+/// [`PermTarget`] de un grupo según su kind (mismo reparto que capture()).
+fn group_target(kind: GroupKind, id: u32) -> PermTarget {
+    match kind {
+        GroupKind::Server => PermTarget::ServerGroup { sgid: id },
+        GroupKind::Channel => PermTarget::ChannelGroup { cgid: id },
+    }
+}
+
+/// Grupo por id con SU comando de lista (trae nombre + type; fail-closed si
+/// desapareció a mitad de captura: la destructiva no se ejecuta sin backup).
+async fn group_of(api: &impl SnapshotSource, kind: GroupKind, id: u32) -> Result<Group, ApiError> {
+    let groups = match kind {
+        GroupKind::Server => api.server_groups().await?,
+        GroupKind::Channel => api.channel_groups().await?,
+    };
+    groups
+        .into_iter()
+        .find(|g| g.id == id)
+        .ok_or_else(|| vanished("group", id))
+}
+
+/// Canal por cid desde el Book (0 comandos; fail-closed si desapareció).
+async fn channel_of(
+    api: &impl SnapshotSource,
+    cid: u32,
+) -> Result<crate::model::Channel, ApiError> {
+    api.channels()
+        .await?
+        .into_iter()
+        .find(|c| c.cid == cid)
+        .ok_or_else(|| vanished("channel", cid))
+}
+
+/// Error fail-closed de entidad desaparecida a mitad de captura.
+fn vanished(what: &str, id: u32) -> ApiError {
+    ApiError::Inconsistent(format!(
+        "capture_scoped: {what} id={id} vanished before the pre-snapshot (fail-closed: the \
+         destructive operation will NOT run without its backup) / el {what} id={id} desapareció \
+         antes del pre-snapshot (fail-closed: la destructiva NO se ejecuta sin su backup)"
+    ))
+}
+
+/// [`crate::model::Channel`] → [`ChannelSnapshot`] con la REGLA CRÍTICA de
+/// contraseñas (`password = None`, `password_set` real) y sus permisos.
+fn channel_snapshot_of(ch: &crate::model::Channel, perms: Vec<PermEntry>) -> ChannelSnapshot {
+    let mut props = ch.props.clone();
+    props.password = None;
+    ChannelSnapshot {
+        cid: ch.cid,
+        parent: ch.parent,
+        order: ch.order,
+        name: ch.name.clone(),
+        props,
+        perms,
+    }
+}
+
+/// Nickname de un cliente: primero los CONECTADOS (Book, 0 comandos) y si
+/// no, `client_db_info` (1 comando; sin fila → vacío: es sólo etiqueta del
+/// diff/planner, igual que los `Changed` sin nickname).
+async fn nickname_of(api: &impl SnapshotSource, cldbid: u32) -> Result<String, ApiError> {
+    let connected = api.clients().await?;
+    if let Some(c) = connected.iter().find(|c| c.cldbid == cldbid) {
+        return Ok(c.nickname.clone());
+    }
+    Ok(api
+        .client_db_info(cldbid)
+        .await?
+        .map(|c| c.nickname)
+        .unwrap_or_default())
+}
+
+/// EN: compose the RESTORE target for a possibly-PARTIAL snapshot (Fase 5
+/// §A). `snapshot_restore` works as `diff(current, target)` + plan; a plain
+/// diff against a partial would see its empty sections as "everything
+/// removed" (exact-restore semantics). This lifts the captured slice ON TOP
+/// of the LIVE `current` so the diff sees ONLY that slice: restoring a
+/// partial restores the slice and touches nothing else.
+/// ES: compone el objetivo de RESTORE para un snapshot posiblemente PARCIAL
+/// (Fase 5 §A). `snapshot_restore` funciona como `diff(current, objetivo)` +
+/// plan; un diff directo contra un parcial vería sus secciones vacías como
+/// «todo borrado» (semántica del restore exacto). Esto levanta la rebanada
+/// capturada SOBRE el `current` VIVO para que el diff vea SOLO esa rebanada:
+/// restaurar un parcial restaura la rebanada y no toca nada más.
+///
+/// * Objetivo FULL (`scope` ausente o sin prefijo `minimal:`) → se devuelve
+///   TAL CUAL (semántica histórica del restore completo).
+/// * `minimal:token_delete` → `current` (nada reversible: los tokens no se
+///   capturan; el restore queda en no-op).
+/// * Ámbito `minimal:` DESCONOCIDO → `current` + warn (conservador: jamás
+///   destruye por una rebanada que no sabe interpretar).
+/// * `minimal:group_remove_client` / `minimal:group_delete` → las entradas
+///   de grupo del parcial SUSTITUYEN a las actuales (emparejadas por ID
+///   primero — los nombres se duplican entre plantilla y normal —, nombre
+///   como respaldo para un renombre posterior a la captura) o se AÑADEN si
+///   ya no existen (grupo borrado ⇒ recrear). El `type` vivo se conserva
+///   cuando la rebanada no lo trae.
+/// * `minimal:perm_remove` → fusión a NIVEL DE PERMISO: los permisos
+///   actuales NO capturados se conservan y los capturados se reponen (la
+///   rebanada trae sólo los `names`; sustituir la entidad entera dropearía
+///   el resto).
+/// * `minimal:channel_delete` → el subárbol capturado se añade/sustituye
+///   por cid (canal borrado ⇒ recrear; sus asignaciones de grupo de canal y
+///   ocupantes NO son observables y quedan fuera, como en un restore full).
+/// * `minimal:server_edit` → la sección `server` del parcial gana (reponer
+///   los ajustes viejos); el resto de `current`.
+#[must_use]
+pub fn restore_target(current: &Snapshot, target: &Snapshot) -> Snapshot {
+    // [`Snapshot::is_partial`] es la ÚNICA fuente de la regla «qué es un
+    // parcial» (None/"full"/etiqueta no-minimal ⇒ objetivo completo, la
+    // semántica histórica del restore).
+    if !target.is_partial() {
+        return target.clone();
+    }
+    // is_partial ⇒ Some("minimal:<op>"): el prefijo ya está verificado.
+    let op = &target
+        .scope
+        .as_deref()
+        .expect("is_partial garantiza Some(scope)")[MINIMAL_SCOPE_PREFIX.len()..];
+    let mut lifted = current.clone();
+    // El objetivo levantado conserva la identidad del parcial (scope y
+    // captured_at): el diff los ignora, el preview los muestra.
+    lifted.scope = target.scope.clone();
+    lifted.captured_at = target.captured_at;
+    match op {
+        // Contexto puro: nada reversible.
+        "token_delete" => {}
+        "server_edit" => {
+            lifted.server = target.server.clone();
+        }
+        "group_remove_client" | "group_delete" => {
+            lifted.server_groups = overlay_groups(&current.server_groups, &target.server_groups);
+            lifted.channel_groups = overlay_groups(&current.channel_groups, &target.channel_groups);
+        }
+        "perm_remove" => {
+            lifted.server_groups = merge_group_perms(&current.server_groups, &target.server_groups);
+            lifted.channel_groups =
+                merge_group_perms(&current.channel_groups, &target.channel_groups);
+            lifted.channels = merge_channel_perms(&current.channels, &target.channels);
+            lifted.client_perms = merge_client_perms(&current.client_perms, &target.client_perms);
+            lifted.channel_client_perms =
+                merge_pair_perms(&current.channel_client_perms, &target.channel_client_perms);
+        }
+        "channel_delete" => {
+            lifted.channels = overlay_channels(&current.channels, &target.channels);
+        }
+        other => {
+            tracing::warn!(
+                target: "perf",
+                scope = other,
+                "restore_target: unknown minimal scope; treated as context-only (no-op restore) \
+                 / ámbito minimal desconocido; se trata como contexto (restore no-op)"
+            );
+        }
+    }
+    lifted
+}
+
+/// Sustituye/añade los grupos del parcial sobre los actuales. Emparejamiento
+/// por ID primero (los nombres SE DUPLICAN entre plantilla y normal — p. ej.
+/// dos "Server Admin" en el seed real), nombre sólo como red de respaldo (un
+/// renombre posterior a la captura). El `type` del parcial gana; si no lo
+/// trae, se conserva el vivo (evita un diff de ruido que el planner ignora).
+fn overlay_groups(current: &[GroupSnapshot], partial: &[GroupSnapshot]) -> Vec<GroupSnapshot> {
+    let mut out = current.to_vec();
+    for p in partial {
+        let idx = find_group(&out, p);
+        let mut entry = p.clone();
+        entry.type_ = entry.type_.or_else(|| idx.and_then(|i| out[i].type_));
+        match idx {
+            Some(i) => out[i] = entry,
+            None => out.push(entry),
+        }
+    }
+    out
+}
+
+/// Posición del grupo del parcial dentro de `groups`: por id primero, por
+/// nombre como respaldo; `None` si no está (habría que añadirlo).
+fn find_group(groups: &[GroupSnapshot], p: &GroupSnapshot) -> Option<usize> {
+    groups
+        .iter()
+        .position(|c| c.id == p.id)
+        .or_else(|| groups.iter().position(|c| c.name == p.name))
+}
+
+/// Fusiona los permisos de los grupos del parcial sobre los actuales, a
+/// NIVEL DE PERMISO (semántica `perm_remove`): los actuales NO capturados
+/// se conservan, los capturados se reponen; identidad (nombre/id/type) y
+/// miembros quedan como los actuales. Grupo ausente hoy → se AÑADE el del
+/// parcial (recrear con sus permisos). Emparejamiento id-primero (ver
+/// [`overlay_groups`]).
+fn merge_group_perms(current: &[GroupSnapshot], partial: &[GroupSnapshot]) -> Vec<GroupSnapshot> {
+    let mut out = current.to_vec();
+    for p in partial {
+        let captured: BTreeSet<String> = p
+            .perms
+            .iter()
+            .map(|e| Catalog::normalize(&e.name))
+            .collect();
+        match find_group(&out, p) {
+            Some(i) => {
+                let mut entry = out[i].clone();
+                entry
+                    .perms
+                    .retain(|e| !captured.contains(&Catalog::normalize(&e.name)));
+                entry.perms.extend(p.perms.iter().cloned());
+                sort_perms(&mut entry.perms);
+                out[i] = entry;
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
+}
+
+/// Igual que [`merge_group_perms`] para canales (emparejados por cid; las
+/// props quedan como las actuales: la op no las tocó).
+fn merge_channel_perms(
+    current: &[ChannelSnapshot],
+    partial: &[ChannelSnapshot],
+) -> Vec<ChannelSnapshot> {
+    let mut out = current.to_vec();
+    for p in partial {
+        let captured: BTreeSet<String> = p
+            .perms
+            .iter()
+            .map(|e| Catalog::normalize(&e.name))
+            .collect();
+        match out.iter().position(|c| c.cid == p.cid) {
+            Some(i) => {
+                let mut entry = out[i].clone();
+                entry
+                    .perms
+                    .retain(|e| !captured.contains(&Catalog::normalize(&e.name)));
+                entry.perms.extend(p.perms.iter().cloned());
+                sort_perms(&mut entry.perms);
+                out[i] = entry;
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
+}
+
+/// Igual que [`merge_group_perms`] para permisos directos de cliente
+/// (emparejados por cldbid; el nickname gana el actual).
+fn merge_client_perms(current: &[ClientPerms], partial: &[ClientPerms]) -> Vec<ClientPerms> {
+    let mut out = current.to_vec();
+    for p in partial {
+        let captured: BTreeSet<String> = p
+            .perms
+            .iter()
+            .map(|e| Catalog::normalize(&e.name))
+            .collect();
+        match out.iter().position(|c| c.cldbid == p.cldbid) {
+            Some(i) => {
+                let mut entry = out[i].clone();
+                entry
+                    .perms
+                    .retain(|e| !captured.contains(&Catalog::normalize(&e.name)));
+                entry.perms.extend(p.perms.iter().cloned());
+                sort_perms(&mut entry.perms);
+                out[i] = entry;
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
+}
+
+/// Igual que [`merge_group_perms`] para pares canal-cliente (cid + cldbid).
+fn merge_pair_perms(
+    current: &[ChannelClientPerms],
+    partial: &[ChannelClientPerms],
+) -> Vec<ChannelClientPerms> {
+    let mut out = current.to_vec();
+    for p in partial {
+        let captured: BTreeSet<String> = p
+            .perms
+            .iter()
+            .map(|e| Catalog::normalize(&e.name))
+            .collect();
+        match out
+            .iter()
+            .position(|c| c.cid == p.cid && c.cldbid == p.cldbid)
+        {
+            Some(i) => {
+                let mut entry = out[i].clone();
+                entry
+                    .perms
+                    .retain(|e| !captured.contains(&Catalog::normalize(&e.name)));
+                entry.perms.extend(p.perms.iter().cloned());
+                sort_perms(&mut entry.perms);
+                out[i] = entry;
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
+}
+
+/// Sustituye/añade los canales del parcial sobre los actuales (por cid:
+/// subárbol completo con props + permisos).
+fn overlay_channels(
+    current: &[ChannelSnapshot],
+    partial: &[ChannelSnapshot],
+) -> Vec<ChannelSnapshot> {
+    let mut out = current.to_vec();
+    for p in partial {
+        match out.iter().position(|c| c.cid == p.cid) {
+            Some(i) => out[i] = p.clone(),
+            None => out.push(p.clone()),
+        }
+    }
+    out
+}
+
+/// Permisos ordenados por nombre (determinismo de las fusiones, igual que
+/// los devuelve el servidor).
+fn sort_perms(perms: &mut [PermEntry]) {
+    perms.sort_by(|a, b| a.name.cmp(&b.name));
 }
 
 /// Implementación del snapshot impl::FakeServer sin salir del archivo: apply_doc
@@ -528,6 +1208,18 @@ mod tests {
 
     fn pi(name: &str, v: i64) -> PermEntry {
         entry(name, PermValue::Int(v))
+    }
+
+    /// Entradas con el `id` informativo descartado: el fake lo rellena al
+    /// sembrar y el diff/planner lo ignoran (comparar sin él).
+    fn sin_ids(perms: &[PermEntry]) -> Vec<PermEntry> {
+        perms
+            .iter()
+            .map(|e| PermEntry {
+                id: None,
+                ..e.clone()
+            })
+            .collect()
     }
 
     /// Estado NO trivial: árbol de 4 canales (uno con contraseña), grupo de
@@ -947,5 +1639,507 @@ mod tests {
         let mut snap = capture(&FakeServer::new()).await.expect("capture");
         snap.captured_at = 0;
         insta::assert_snapshot!("schema_v1", snap.to_json_pretty().expect("json"));
+    }
+
+    // ---- Fase 5 §A: capture_scoped (rebanadas por op) ----
+
+    /// `Full` delega en `capture()`: mismo contenido y `scope` AUSENTE (el
+    /// JSON de los snapshots full es byte-idéntico al histórico).
+    #[tokio::test]
+    async fn capture_scoped_full_delega_en_capture() {
+        let s = seeded();
+        let snap = capture_scoped(&s, &CaptureScope::Full).await.expect("scop");
+        assert_eq!(snap.scope, None);
+        assert_eq!(snap.channels.len(), 5, "default + 4 sembrados");
+        assert!(!snap.server_groups.is_empty());
+        assert!(!snap.client_perms.is_empty());
+    }
+
+    /// `GroupRemoveClient`: el grupo con permisos + miembros en
+    /// `server_groups[0]`; TODO lo demás (incluidas las secciones masivas)
+    /// vacío; `scope` = minimal:group_remove_client.
+    #[tokio::test]
+    async fn capture_scoped_group_remove_client() {
+        let s = seeded();
+        let snap = capture_scoped(
+            &s,
+            &CaptureScope::GroupRemoveClient {
+                sgid: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("scop");
+        assert_eq!(snap.scope.as_deref(), Some("minimal:group_remove_client"));
+        assert_eq!(snap.server.version, "1.5.6"); // contexto del momento
+        assert_eq!(snap.server_groups.len(), 1);
+        let g = &snap.server_groups[0];
+        assert_eq!((g.id, g.name.as_str()), (20, "[mcp-test] VIP"));
+        // Miembros actuales (limitación del fake: sólo conectados ⇒ Alicia;
+        // Bob sólo-DB no aparece, el real sí lo traería).
+        assert_eq!(
+            g.members.iter().map(|m| m.cldbid).collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(g.perms.len(), 3, "los permisos del grupo van enteros");
+        // Nada más se captura.
+        assert!(snap.channels.is_empty());
+        assert!(snap.channel_groups.is_empty());
+        assert!(snap.assignments.is_empty());
+        assert!(snap.client_perms.is_empty());
+        assert!(snap.channel_client_perms.is_empty());
+    }
+
+    /// `GroupDelete` de un grupo de SERVIDOR: permisos + miembros + el
+    /// `type` (lo necesita el `create_group` del restore); en canal, la
+    /// sección de canal con miembros VACÍOS por diseño (→ assignments).
+    #[tokio::test]
+    async fn capture_scoped_group_delete() {
+        let s = seeded();
+        let server = capture_scoped(
+            &s,
+            &CaptureScope::GroupDelete {
+                kind: GroupKind::Server,
+                id: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("scop server");
+        assert_eq!(server.scope.as_deref(), Some("minimal:group_delete"));
+        assert_eq!(server.server_groups.len(), 1);
+        assert_eq!(server.server_groups[0].type_, Some(1));
+        assert!(!server.server_groups[0].perms.is_empty());
+        assert_eq!(
+            server.server_groups[0]
+                .members
+                .iter()
+                .map(|m| m.cldbid)
+                .collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert!(server.channel_groups.is_empty());
+
+        let channel = capture_scoped(
+            &s,
+            &CaptureScope::GroupDelete {
+                kind: GroupKind::Channel,
+                id: 21,
+                name: "[mcp-test] Anfitrión".to_owned(),
+            },
+        )
+        .await
+        .expect("scop channel");
+        assert_eq!(channel.channel_groups.len(), 1);
+        assert_eq!(channel.channel_groups[0].id, 21);
+        assert_eq!(channel.channel_groups[0].type_, Some(1));
+        assert_eq!(
+            sin_ids(&channel.channel_groups[0].perms),
+            vec![pi("i_client_talk_power", 20)]
+        );
+        assert!(channel.channel_groups[0].members.is_empty());
+        assert!(channel.server_groups.is_empty());
+        // Grupo desaparecido a mitad de captura → fail-closed (la destructiva
+        // NO se ejecuta sin su backup).
+        let err = capture_scoped(
+            &s,
+            &CaptureScope::GroupDelete {
+                kind: GroupKind::Server,
+                id: 999,
+                name: "vanished".to_owned(),
+            },
+        )
+        .await
+        .expect_err("fail-closed");
+        assert!(matches!(err, ApiError::Inconsistent(_)), "err: {err}");
+    }
+
+    /// `PermRemove`: permisos ACTUALES del destino FILTRADOS a los `names`
+    /// pedidos, en la sección que corresponde al target (5 niveles).
+    #[tokio::test]
+    async fn capture_scoped_perm_remove_por_target() {
+        let s = seeded();
+        // Grupo de servidor: sólo i_client_talk_power de los 3 sembrados; el
+        // nombre se resuelve con el grouplist (clave del diff).
+        let group = capture_scoped(
+            &s,
+            &CaptureScope::PermRemove {
+                target: PermTarget::ServerGroup { sgid: 20 },
+                names: vec!["i_client_talk_power".to_owned()],
+            },
+        )
+        .await
+        .expect("scop group");
+        assert_eq!(group.scope.as_deref(), Some("minimal:perm_remove"));
+        assert_eq!(group.server_groups.len(), 1);
+        assert_eq!(group.server_groups[0].name, "[mcp-test] VIP");
+        assert_eq!(
+            sin_ids(&group.server_groups[0].perms),
+            vec![entry_ex(
+                "i_client_talk_power",
+                PermValue::Int(25),
+                false,
+                true
+            )]
+        );
+
+        // Canal: props del Book + permisos filtrados (regla de contraseñas).
+        let channel = capture_scoped(
+            &s,
+            &CaptureScope::PermRemove {
+                target: PermTarget::Channel { cid: 11 },
+                names: vec!["i_channel_needed_talk_power".to_owned()],
+            },
+        )
+        .await
+        .expect("scop channel");
+        assert_eq!(channel.channels.len(), 1);
+        let ch = &channel.channels[0];
+        assert_eq!(ch.cid, 11);
+        assert_eq!(ch.name, "Privado 🔒");
+        assert_eq!(ch.props.password, None, "REGLA CRÍTICA de contraseñas");
+        assert_eq!(ch.props.password_set, Some(true));
+        assert_eq!(
+            sin_ids(&ch.perms),
+            vec![pi("i_channel_needed_talk_power", 10)]
+        );
+
+        // Cliente: nickname (conectado ⇒ Book) + permisos filtrados.
+        let client = capture_scoped(
+            &s,
+            &CaptureScope::PermRemove {
+                target: PermTarget::Client { cldbid: 2 },
+                names: vec!["b_video_screen".to_owned()],
+            },
+        )
+        .await
+        .expect("scop client");
+        assert_eq!(client.client_perms.len(), 1);
+        assert_eq!(client.client_perms[0].nickname, "Alicia");
+        assert_eq!(
+            sin_ids(&client.client_perms[0].perms),
+            vec![entry("b_video_screen", PermValue::Bool(true))]
+        );
+
+        // Cliente-en-canal: el par con sus permisos filtrados.
+        let pair = capture_scoped(
+            &s,
+            &CaptureScope::PermRemove {
+                target: PermTarget::ChannelClient { cid: 11, cldbid: 2 },
+                names: vec!["i_client_talk_power".to_owned()],
+            },
+        )
+        .await
+        .expect("scop pair");
+        assert_eq!(pair.channel_client_perms.len(), 1);
+        assert_eq!(pair.channel_client_perms[0].cid, 11);
+        assert_eq!(pair.channel_client_perms[0].cldbid, 2);
+        assert_eq!(
+            sin_ids(&pair.channel_client_perms[0].perms),
+            vec![pi("i_client_talk_power", 30)]
+        );
+    }
+
+    /// `ChannelDelete`: el SUBÁRBOL del canal con props + permisos (hijos
+    /// incluidos — el árbol ya está en el Book); cid desaparecido →
+    /// fail-closed.
+    #[tokio::test]
+    async fn capture_scoped_channel_delete() {
+        let s = seeded();
+        let snap = capture_scoped(&s, &CaptureScope::ChannelDelete { cid: 12 })
+            .await
+            .expect("scop");
+        assert_eq!(snap.scope.as_deref(), Some("minimal:channel_delete"));
+        // Subárbol de 12 = {12, 13}; el hermano 11 y el padre 10 NO.
+        assert_eq!(
+            snap.channels.iter().map(|c| c.cid).collect::<Vec<_>>(),
+            vec![12, 13]
+        );
+        assert_eq!(snap.channels[0].name, "Salón abierto");
+        assert!(snap.channels.iter().all(|c| c.perms.is_empty()));
+
+        // Subárbol RAÍZ: {10, 11, 12, 13} con los permisos del 11.
+        let root = capture_scoped(&s, &CaptureScope::ChannelDelete { cid: 10 })
+            .await
+            .expect("scop raíz");
+        assert_eq!(
+            root.channels.iter().map(|c| c.cid).collect::<Vec<_>>(),
+            vec![10, 11, 12, 13]
+        );
+        let ch11 = root.channels.iter().find(|c| c.cid == 11).expect("cid 11");
+        assert_eq!(
+            sin_ids(&ch11.perms),
+            vec![pi("i_channel_needed_talk_power", 10)]
+        );
+
+        // cid desaparecido → Inconsistent (fail-closed).
+        let err = capture_scoped(&s, &CaptureScope::ChannelDelete { cid: 999 })
+            .await
+            .expect_err("fail-closed");
+        assert!(matches!(err, ApiError::Inconsistent(_)), "err: {err}");
+    }
+
+    /// `TokenDelete` y `ServerEdit`: SOLO `server_info` (contexto / la
+    /// propia rebanada); nada más se captura.
+    #[tokio::test]
+    async fn capture_scoped_token_delete_y_server_edit() {
+        let s = seeded();
+        let token = capture_scoped(&s, &CaptureScope::TokenDelete)
+            .await
+            .expect("scop token");
+        assert_eq!(token.scope.as_deref(), Some("minimal:token_delete"));
+        assert_eq!(token.server.name, "TeaSpeak Test Server");
+        assert!(token.channels.is_empty() && token.server_groups.is_empty());
+
+        let edit = capture_scoped(&s, &CaptureScope::ServerEdit)
+            .await
+            .expect("scop edit");
+        assert_eq!(edit.scope.as_deref(), Some("minimal:server_edit"));
+        assert_eq!(
+            edit.server.properties.get("virtualserver_maxclients"),
+            Some(&"32".to_owned())
+        );
+        assert!(edit.channels.is_empty() && edit.server_groups.is_empty());
+    }
+
+    // ---- Fase 5 §A: serde del campo scope ----
+
+    /// Round-trip del campo `scope` (con y sin la clave): el parcial viaja
+    /// tal cual; el JSON VIEJO (sin la clave) carga con `scope = None`
+    /// (retrocompatible).
+    #[tokio::test]
+    async fn scope_serde_roundtrip_con_y_sin_campo() {
+        let s = seeded();
+        let mut partial = capture_scoped(
+            &s,
+            &CaptureScope::GroupRemoveClient {
+                sgid: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("scop");
+        partial.captured_at = 0; // determinista
+
+        let json = partial.to_json().expect("json");
+        assert!(json.contains("\"scope\":\"minimal:group_remove_client\""));
+        assert_eq!(
+            Snapshot::from_json(&json).expect("parse"),
+            partial,
+            "el campo scope viaja en el round-trip"
+        );
+
+        // SIN la clave (formato anterior a Fase 5 §A): scope = None, el
+        // resto idéntico.
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        value.as_object_mut().expect("objeto").remove("scope");
+        let legacy = Snapshot::from_json(&value.to_string()).expect("parse legacy");
+        assert_eq!(legacy.scope, None);
+        assert_eq!(legacy.server_groups, partial.server_groups);
+        assert_eq!(legacy.server, partial.server);
+        assert!(!legacy.is_partial(), "el JSON legacy no es parcial");
+    }
+
+    // ---- Fase 5 §A: restore_target (levantar la rebanada) ----
+
+    /// Objetivo FULL y ámbitos de sólo contexto: tal cual / current.
+    #[tokio::test]
+    async fn restore_target_full_y_contexto() {
+        let s = seeded();
+        let current = capture(&s).await.expect("current");
+        let full = capture(&s).await.expect("full");
+
+        // FULL (scope ausente): el objetivo se devuelve TAL CUAL.
+        assert_eq!(restore_target(&current, &full), full);
+
+        // token_delete: NADA reversible → current (con la identidad del
+        // parcial: scope/captured_at).
+        let mut token = full.clone();
+        token.scope = Some("minimal:token_delete".to_owned());
+        token.captured_at = 42;
+        let mut expected = current.clone();
+        expected.scope = token.scope.clone();
+        expected.captured_at = token.captured_at;
+        assert_eq!(restore_target(&current, &token), expected);
+
+        // Ámbito minimal DESCONOCIDO: conservador → current (jamás destruye
+        // por una rebanada que no sabe interpretar).
+        let mut unknown = full.clone();
+        unknown.scope = Some("minimal:future_op".to_owned());
+        let mut expected = current.clone();
+        expected.scope = unknown.scope.clone();
+        assert_eq!(restore_target(&current, &unknown), expected);
+    }
+
+    /// `server_edit`: la sección `server` del parcial gana; el resto queda
+    /// como el current (sólo ESA rebanada se restaura).
+    #[tokio::test]
+    async fn restore_target_server_edit_repone_ajustes() {
+        let s = seeded();
+        let mut current = capture(&s).await.expect("current");
+        // Simula el post-op: el nombre cambió.
+        current.server.name = "Nombre nuevo".to_owned();
+
+        let mut target = capture(&s).await.expect("target");
+        target.scope = Some("minimal:server_edit".to_owned());
+        target.channels.clear(); // un parcial no trae canales
+
+        let lifted = restore_target(&current, &target);
+        assert_eq!(
+            lifted.server.name, "TeaSpeak Test Server",
+            "el ajuste viejo se repone"
+        );
+        assert_eq!(
+            lifted.channels, current.channels,
+            "el resto queda como el current"
+        );
+        assert_eq!(lifted.server_groups, current.server_groups);
+    }
+
+    /// `group_remove_client`: la membresía quitada vuelve; TODO lo demás
+    /// queda como el current (grupos incluidos: el 9 del editor intacto).
+    #[tokio::test]
+    async fn restore_target_group_remove_client_repone_membresia() {
+        let s = seeded();
+        let partial = capture_scoped(
+            &s,
+            &CaptureScope::GroupRemoveClient {
+                sgid: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("parcial");
+
+        // Simula el post-op: Alicia fuera del grupo 20.
+        let mut current = capture(&s).await.expect("current");
+        let g20 = current
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == 20)
+            .expect("grupo 20");
+        g20.members.clear();
+
+        let lifted = restore_target(&current, &partial);
+        let g20 = lifted
+            .server_groups
+            .iter()
+            .find(|g| g.id == 20)
+            .expect("grupo 20");
+        assert_eq!(
+            g20.members.iter().map(|m| m.cldbid).collect::<Vec<_>>(),
+            vec![2],
+            "la membresía quitada vuelve"
+        );
+        // El type vivo se conserva (la rebanada no lo trae).
+        assert_eq!(g20.type_, Some(1));
+        // NADA más cambia: el resto de secciones queda como el current.
+        assert_eq!(lifted.channels, current.channels);
+        assert_eq!(lifted.channel_groups, current.channel_groups);
+        assert_eq!(lifted.assignments, current.assignments);
+        assert_eq!(lifted.client_perms, current.client_perms);
+        assert_eq!(lifted.channel_client_perms, current.channel_client_perms);
+    }
+
+    /// `group_delete` de un grupo YA BORRADO: la rebanada lo AÑADE al
+    /// objetivo (el restore lo recrea con permisos + miembros).
+    #[tokio::test]
+    async fn restore_target_group_delete_agnade_el_grupo_borrado() {
+        let s = seeded();
+        let partial = capture_scoped(
+            &s,
+            &CaptureScope::GroupDelete {
+                kind: GroupKind::Server,
+                id: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("parcial");
+
+        // Simula el post-op: el grupo 20 borrado.
+        let mut current = capture(&s).await.expect("current");
+        current.server_groups.retain(|g| g.id != 20);
+
+        let lifted = restore_target(&current, &partial);
+        assert!(
+            lifted.server_groups.iter().any(|g| g.id == 20),
+            "el grupo borrado vuelve al objetivo"
+        );
+        assert_eq!(lifted.server_groups.len(), current.server_groups.len() + 1);
+        assert_eq!(lifted.channels, current.channels);
+    }
+
+    /// `perm_remove`: fusión a NIVEL DE PERMISO — los permisos actuales NO
+    /// capturados se CONSERVAN y los capturados se REPONEN (sustituir la
+    /// entidad entera dropearía el resto).
+    #[tokio::test]
+    async fn restore_target_perm_remove_fusiona_permisos() {
+        let s = seeded();
+        let partial = capture_scoped(
+            &s,
+            &CaptureScope::PermRemove {
+                target: PermTarget::ServerGroup { sgid: 20 },
+                names: vec!["i_client_talk_power".to_owned()],
+            },
+        )
+        .await
+        .expect("parcial");
+        // La rebanada trae SOLO el permiso pedido (de los 3 del grupo).
+        assert_eq!(
+            sin_ids(&partial.server_groups[0].perms),
+            vec![entry_ex(
+                "i_client_talk_power",
+                PermValue::Int(25),
+                false,
+                true
+            )]
+        );
+
+        // Simula el post-op: el permiso quitado; los otros dos siguen ahí.
+        let mut current = capture(&s).await.expect("current");
+        let g20 = current
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == 20)
+            .expect("grupo 20");
+        g20.perms.retain(|e| e.name != "i_client_talk_power");
+        assert_eq!(g20.perms.len(), 2);
+
+        let lifted = restore_target(&current, &partial);
+        let g20 = lifted
+            .server_groups
+            .iter()
+            .find(|g| g.id == 20)
+            .expect("grupo 20");
+        // Los NO capturados se conservan + el capturado repuesto.
+        let mut names: Vec<&str> = g20.perms.iter().map(|e| e.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec![
+                "b_client_query_create",
+                "b_playlist_create",
+                "i_client_talk_power"
+            ]
+        );
+        assert!(
+            g20.perms
+                .iter()
+                .any(|e| e.name == "i_client_talk_power" && e.skip),
+            "el valor viejo (con skip) se repone"
+        );
+        // La identidad y los miembros quedan como el current (no capturados).
+        assert_eq!(g20.name, "[mcp-test] VIP");
+        assert_eq!(
+            g20.members,
+            current
+                .server_groups
+                .iter()
+                .find(|g| g.id == 20)
+                .unwrap()
+                .members
+        );
+        assert_eq!(lifted.channels, current.channels);
     }
 }

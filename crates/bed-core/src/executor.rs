@@ -64,6 +64,12 @@
 //! 3.1 ([`Snapshot::to_json`]); el `captured_at` del reloj no participa
 //! en nada de la ejecución.
 //!
+//! Fase 5 §A: el pre-snapshot del executor es SIEMPRE COMPLETO — los
+//! planes multi-paso (`snapshot_restore`/`template_apply`) necesitan todo
+//! el estado y NO se ven afectados por `BOT_EDICION_PRESNAPSHOT=minimal`
+//! (el flag sólo recorta las ops SIMPLES destructivas de la capa
+//! bot-edicion; tampoco aplica a `snapshot_create`).
+//!
 //! # Dry-run
 //!
 //! [`Executor::dry_run`] resuelve las entidades de CADA paso contra el
@@ -688,6 +694,11 @@ impl<T: SnapshotSource> Executor<T> {
     /// Pre-snapshot: captura el estado ANTES del plan y lo escribe de forma
     /// ATÓMICA (tmp + rename). Cualquier fallo sube como `Err`: el plan no
     /// se aplica sin su backup.
+    ///
+    /// Fase 5 §A: SIEMPRE una captura COMPLETA (`capture`) — el executor
+    /// sólo ejecuta planes multi-paso (restore/plantilla), que necesitan
+    /// todo el estado; el modo parcial de `BOT_EDICION_PRESNAPSHOT` no
+    /// aplica aquí.
     async fn write_pre_snapshot(&self, path: &Path) -> Result<PathBuf, ApiError> {
         let snap = capture(&*self.inner).await?;
         let json = snap.to_json().expect("Snapshot siempre serializa");
