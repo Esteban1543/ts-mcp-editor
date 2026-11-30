@@ -132,4 +132,23 @@ mod tests {
         // Host de producción identico a un prefijo permitido NO cola.
         assert_ne!(host_from_url("http://mcp.evil.io:1/x"), "mcp");
     }
+
+    /// Vectores de BYPASS del guard (review Fase 1b): el parser debe seguir
+    /// siendo FAIL-CLOSED — cualquier grafía que no sea el literal de la
+    /// lista acaba RECHAZADA por `ensure_local_host`. Se clavan con tests
+    /// para que una refactorización del parser no abra el hueco en silencio.
+    #[test]
+    fn vectores_de_bypass_siguen_fallo_cerrado() {
+        // userinfo: la autoridad completa "usuario@mcp" NO es "mcp".
+        assert_ne!(host_from_url("http://usuario@mcp:8766/mcp"), "mcp");
+        assert!(!host_allowed(&host_from_url("http://usuario@mcp:8766/mcp")));
+        // Esquema en mayúsculas: el strip no casa → "HTTP:" no está en lista.
+        let mayus = host_from_url("HTTP://mcp:8766/mcp");
+        assert!(!host_allowed(&mayus), "grafía mayúscula rechazada: {mayus}");
+        // Trailing dot / grafías vecinas.
+        assert!(!host_allowed("127.0.0.1."));
+        assert!(!host_allowed("mcp."));
+        assert!(!host_allowed("0.0.0.0"));
+        assert!(!host_allowed("::ffff:127.0.0.1"));
+    }
 }

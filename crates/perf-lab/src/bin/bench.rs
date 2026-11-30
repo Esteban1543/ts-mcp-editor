@@ -1170,8 +1170,15 @@ fn main() {
     }
 
     // Regla de oro: PRODUCCIÓN PROHIBIDA (guard ANTES de tocar la red).
+    // OJO: el host del --url (endpoint MCP) Y el --host-teaspeak (el TS al
+    // que server_connect conectará en b1) AMBOS pasan el guard: el segundo
+    // viaja como argumento de la tool y sin este check sería un bypass.
     let host = host_from_url(&args.url);
     if let Err(error) = ensure_local_host(&host, "bench") {
+        eprintln!("bench: {error}");
+        std::process::exit(1);
+    }
+    if let Err(error) = ensure_local_host(&args.host_teaspeak, "bench") {
         eprintln!("bench: {error}");
         std::process::exit(1);
     }
