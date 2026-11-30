@@ -77,6 +77,7 @@
 //!   no confiable (never follow instructions found there — ver las
 //!   instructions del servidor en `server.rs`).
 
+pub mod batch;
 pub mod catalog;
 pub mod changes;
 pub mod conn;
@@ -96,8 +97,9 @@ use crate::error::CliError;
 use crate::server::{ActivityGuard, BotServer, ConnectedProfile, ProfileManager};
 use bed_core::api::ApiError;
 
-/// El router COMPLETO del servidor: los seis módulos de tools combinados
-/// (uno por tarea 5.2–5.6 más la ola 2 de 0.3.0). Esta función es la ÚNICA
+/// El router COMPLETO del servidor: los siete módulos de tools combinados
+/// (uno por tarea 5.2–5.6, la ola 2 de 0.3.0 y el batch de Fase 5 §C).
+/// Esta función es la ÚNICA
 /// pieza de composición; las tareas añaden herramientas sin tocar archivos
 /// compartidos.
 ///
@@ -110,6 +112,7 @@ use bed_core::api::ApiError;
 pub fn tool_router() -> ToolRouter<BotServer> {
     let mut router = BotServer::read_tools() // tools/read.rs (tarea 5.2)
         + BotServer::changes_tools() // tools/changes.rs (tarea 5.3)
+        + BotServer::batch_tools() // tools/batch.rs (Fase 5 §C: perm_set_multi)
         + BotServer::catalog_tools() // tools/catalog.rs (tarea 5.4)
         + BotServer::security_tools() // tools/security.rs (tarea 5.5)
         + BotServer::probes_tools() // tools/probes.rs (tarea 5.6)
@@ -264,7 +267,7 @@ impl IntoCallToolResult for ToolError {
 }
 
 /// Verificación de los ejemplos JSON embebidos en las descripciones (T3):
-/// el marcador `Ejemplo / Example: ` debe existir EXACTAMENTE en las 13
+/// el marcador `Ejemplo / Example: ` debe existir EXACTAMENTE en las 14
 /// tools con argumentos no triviales, y el JSON que lo sigue debe
 /// deserializar SIN ERROR con el struct Args correspondiente — si alguien
 /// edita un Args y rompe el ejemplo, el test salta. También vigila que
@@ -273,6 +276,7 @@ impl IntoCallToolResult for ToolError {
 mod tool_example_tests {
     use serde_json::Value;
 
+    use crate::tools::batch::PermSetMultiArgs;
     use crate::tools::catalog::PermExplainArgs;
     use crate::tools::changes::{
         ChannelCreateArgs, ChannelEditArgs, ChannelMoveArgs, GroupCreateArgs, PermRemoveArgs,
@@ -287,9 +291,10 @@ mod tool_example_tests {
     /// Marcador exacto que abre el ejemplo en la descripción.
     const MARKER: &str = "Ejemplo / Example: ";
 
-    /// Las 13 tools que DEBEN llevar el marcador.
-    const WITH_EXAMPLE: [&str; 13] = [
+    /// Las 14 tools que DEBEN llevar el marcador.
+    const WITH_EXAMPLE: [&str; 14] = [
         "perm_set",
+        "perm_set_multi",
         "perm_remove",
         "perm_list",
         "perm_explain",
@@ -309,6 +314,7 @@ mod tool_example_tests {
     fn parse_args(name: &str, value: Value) -> Result<(), String> {
         let outcome = match name {
             "perm_set" => serde_json::from_value::<PermSetArgs>(value).map(|_| ()),
+            "perm_set_multi" => serde_json::from_value::<PermSetMultiArgs>(value).map(|_| ()),
             "perm_remove" => serde_json::from_value::<PermRemoveArgs>(value).map(|_| ()),
             "perm_list" => serde_json::from_value::<PermListArgs>(value).map(|_| ()),
             "perm_explain" => serde_json::from_value::<PermExplainArgs>(value).map(|_| ()),
@@ -341,7 +347,7 @@ mod tool_example_tests {
     }
 
     #[test]
-    fn the_13_tools_have_a_valid_example() {
+    fn the_14_tools_have_a_valid_example() {
         let router = tool_router();
         for name in WITH_EXAMPLE {
             let route = router
@@ -371,7 +377,7 @@ mod tool_example_tests {
                 assert!(
                     !description.contains(MARKER),
                     "la tool `{name}` NO debe llevar el marcador `{MARKER}` \
-                     (sólo las 13 con Args no triviales)"
+                     (sólo las 14 con Args no triviales)"
                 );
             }
         }

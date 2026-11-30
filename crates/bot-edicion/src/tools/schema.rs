@@ -567,7 +567,7 @@ mod tests {
         let router = crate::tools::tool_router();
         assert_eq!(
             router.map.len(),
-            40,
+            41, // 40 + perm_set_multi (Fase 5 §C): actualiza este lint si cambia
             "el nº de tools cambió: actualiza este lint"
         );
 
