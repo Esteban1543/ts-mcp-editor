@@ -1,8 +1,8 @@
 # Informe de rendimiento — Bot Edicion MCP
 
-> Estado: BORRADOR (falta la matriz Fase 3 en curso: sizes m/l × rates
-> 4/10/20 × latencias 0/100 ms). Las cifras ya presentes son medición real,
-> no estimaciones, salvo las marcadas como estimación.
+> Estado: COMPLETO (Fases 0-5 medidas; falta sólo el arreglo D, idioma
+> único del contexto de tools). Cifras = medición real, no estimaciones,
+> salvo las marcadas como estimación.
 
 ## 1. Resumen ejecutivo
 
@@ -164,10 +164,43 @@ el 60 % del coste.
 El antiflood del fixture nunca disparó. Subir el rate del perfil a 10-20
 es seguro contra este servidor (en producción, confirmar con el dueño).
 
-## 6. A/B de arreglos (Fase 5)
+## 6. A/B de los arreglos (Fase 5, medido contra la línea base de la matriz)
 
-*(pendiente: cada arreglo detrás de flag, re-corrida de b4/b5/b7 y las
-órdenes O1-O4.)*
+Condiciones idénticas a la base (tamaño L, rate 4, latencia 0):
+
+| Arreglo | Caso | Base | Con arreglo | Mejora |
+|---|---|---|---|---|
+| **A** pre-snapshot parcial (`BOT_EDICION_PRESNAPSHOT=minimal`) | b7 `group_remove_client` | 117,0 s | **2,25 s** | **52×** |
+| **A** | b8 `channel_delete` | 116,8 s | **1,52 s** | **77×** |
+| **E** solo rate 20 (config, sin código) | b7 | 117,0 s | 23,4 s | 5× |
+| **C** `perm_set_multi` (14 destinos) | b6b (14 llamadas) | 10,5 s de tool + **14 turnos de modelo** | 9,5 s de tool + **1 turno** | ~9 min de modelo por lote |
+
+**Validación en vivo del restore parcial (el cableo de
+`snapshot_restore_core`)**: tras un b7 (membresía quitada, pre-snapshot
+`minimal:group_remove_client` de 3 comandos), `snapshot_restore` del
+parcial repuso SOLO esa membresía (16→17 miembros) y el servidor quedó
+intacto (80 canales, 43 grupos). 16 tests unitarios end-to-end del agente
+más esta validación viva.
+
+**B** (recuperación de rate): siempre-on, sin floods en ninguna corrida
+(su efecto sólo aparece tras un flood real; 3 tests sintéticos cubren
+4→2→1 → 30 s → 2→3→4).
+
+**D** (idioma único, −40 % del contexto de tools): **pendiente de
+implementar** — es la palanca del 79 % restante (el lado del modelo).
+
+### Cómo activar cada palanca (producción)
+
+1. **Hoy, sin código**: `rate_limit_cmds_per_sec = 10` (o 20) +
+   `BOT_EDICION_IDLE_SECS=900` + `client_mode = "teaspeak"` en el perfil
+   → destructivas de ~2 min a ~23-47 s.
+2. **Tras actualizar el bot**: `BOT_EDICION_PRESNAPSHOT=minimal` →
+   destructivas a ~1-3 s (52-77×). El flag es fail-safe (solo el valor
+   exacto `minimal` lo activa; default `full` = comportamiento histórico).
+3. `perm_set_multi` para lotes de permisos: 1 turno de modelo en lugar de
+   N.
+4. Recomendado después: D (idioma único) + guards antes de capturar +
+   comandos en paralelo (el techo de rate con RTT real).
 
 ## 7. Materiales
 
