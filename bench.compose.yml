@@ -42,8 +42,9 @@ services:
       BOT_EDICION_IDLE_SECS: ${BOT_EDICION_BENCH_IDLE_SECS:-60}
       # JSONL de métricas por tool (Fase 0): cae en el host via el volumen.
       BOT_EDICION_PERF_LOG: /bench-data/perf.jsonl
-      # RUST_LOG opcional: el default del binario ya muestra perf=info.
-      RUST_LOG: ${BOT_EDICION_BENCH_RUST_LOG:-}
+      # RUST_LOG opcional; el default replica el filtro por defecto del
+      # binario para que `docker compose logs mcp` muestre las líneas perf.
+      RUST_LOG: ${BOT_EDICION_BENCH_RUST_LOG:-warn,bed_conn=info,bed_core=info,bot_edicion=info,perf=info}
     env_file:
       - .env.dev
     user: "1000:1000"

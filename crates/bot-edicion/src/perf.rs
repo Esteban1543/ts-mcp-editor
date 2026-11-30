@@ -93,11 +93,10 @@ pub(crate) struct ToolCallRecord {
     pub(crate) was_disconnected: bool,
 }
 
-/// Deltas saturados de [`ConnStats`] (antes→después). Sólo cuentan si HAY
-/// captura en AMBOS extremos: si el peek previo no vio conexión (`None`,
-/// → `was_disconnected`), los deltas quedan a CERO — el snapshot "después"
-/// pertenecería a una conexión NUEVA y sumarlo entero mentiría; lo mismo si
-/// la conexión murió a mitad de petición (después = `None`).
+/// Deltas saturados de [`ConnStats`] (antes→después). Con las DOS capturas:
+/// resta saturada. FRÍA (`antes = None` porque la petición conectó): el
+/// snapshot "después" se toma ENTERO (todo ocurrió dentro de la llamada).
+/// Si la conexión murió a mitad (`después = `None`): deltas a cero.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct StatsDelta {
     pub(crate) commands: u64,
@@ -113,10 +112,19 @@ pub(crate) struct StatsDelta {
 /// Deltas entre dos capturas (antes/después) con `saturating_sub`: un
 /// contador que retrocede (reconexión que reinicia los atómicos) delta 0,
 /// nunca underflow.
+///
+/// Llamada FRÍA (`before = None`, `after = Some`): la conexión se creó
+/// DENTRO de esta petición, así que el snapshot "después" es TODO atribuible
+/// a la llamada (handshake, catálogo, comandos) — se toma como delta entero
+/// (antes implícito a cero). Eso es justo lo que el benchmark necesita para
+/// atribuir el coste de conexión. Si la conexión MURIÓ a mitad (`after =
+/// None`), deltas a cero: nada medible sobrevivió.
 #[must_use]
 pub(crate) fn stats_delta(before: Option<ConnStats>, after: Option<ConnStats>) -> StatsDelta {
-    match (before, after) {
-        (Some(before), Some(after)) => StatsDelta {
+    // "Antes" implícito a cero cuando la petición conectó ella misma.
+    let before = before.unwrap_or_default();
+    match after {
+        Some(after) => StatsDelta {
             commands: after.commands.saturating_sub(before.commands),
             rate_wait_ms: after.rate_wait_ms.saturating_sub(before.rate_wait_ms),
             net_wait_ms: after.net_wait_ms.saturating_sub(before.net_wait_ms),
@@ -125,7 +133,7 @@ pub(crate) fn stats_delta(before: Option<ConnStats>, after: Option<ConnStats>) -
             reconnects: after.reconnects.saturating_sub(before.reconnects),
             current_rate: after.current_rate,
         },
-        _ => StatsDelta::default(),
+        None => StatsDelta::default(),
     }
 }
 
@@ -300,16 +308,19 @@ mod tests {
     }
 
     #[test]
-    fn stats_delta_sin_par_completo_da_ceros() {
+    fn stats_delta_sin_par_completo() {
         let stats = ConnStats {
             commands: 5,
             current_rate: 9.0,
             ..ConnStats::default()
         };
-        // Sin conexión antes (was_disconnected): NO se imputan los deltas —
-        // el snapshot "después" sería de una conexión nueva.
-        assert_eq!(stats_delta(None, Some(stats)), StatsDelta::default());
-        // Conexión muerta a mitad de petición: también ceros.
+        // Llamada FRÍA (sin conexión antes): la conexión nació DENTRO de la
+        // petición → el snapshot "después" se atribuye ENTERO a la llamada
+        // (handshake, catálogo, comandos): es lo que el benchmark mide.
+        let fria = stats_delta(None, Some(stats));
+        assert_eq!(fria.commands, 5);
+        assert_eq!(fria.current_rate, 9.0);
+        // Conexión muerta a mitad de petición: ceros (nada medible sobrevivió).
         assert_eq!(stats_delta(Some(stats), None), StatsDelta::default());
         assert_eq!(stats_delta(None, None), StatsDelta::default());
     }
