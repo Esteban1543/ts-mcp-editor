@@ -35,6 +35,10 @@ toml = "0.8"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
 tracing = "0.1"
+# FASE 0 (rendimiento): hace VISIBLES los info!/warn! del binario (que nunca
+# instalaba subscriber). fmt a STDERR + EnvFilter de RUST_LOG, sin features
+# de más (sin json/ansi/chrono extra).
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }
 # FASE 5 (D2): SDK oficial MCP. server = macros de tools; transport-io =
 # stdio; transport-streamable-http-server = HTTP local 127.0.0.1:8765.
 rmcp = { version = "3.11", features = ["server", "transport-io", "transport-streamable-http-server"] }

@@ -58,8 +58,9 @@
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use bed_conn::ConnStats;
 use rmcp::model::{
     ClientCapabilities, ClientJsonRpcMessage, ClientRequest, Implementation,
     InitializeRequestParams, ProtocolVersion,
@@ -68,6 +69,7 @@ use rmcp::transport::OneshotTransport;
 use rmcp::{RoleServer, service::serve_directly};
 
 use crate::error::CliError;
+use crate::perf;
 use crate::server::BotServer;
 
 /// Ruta MCP dentro del servidor HTTP (`http://<bind>/mcp`).
@@ -971,7 +973,13 @@ async fn handle_request(
     }
 }
 
-/// POST: valida contenido, parsea el JSON-RPC y despacha.
+/// POST: valida contenido, parsea el JSON-RPC y despacha. FASE 0
+/// (rendimiento): alrededor del despacho se mide la petición y se emite
+/// UNA línea de métricas (target `perf` + JSONL si la env lo pide). Las
+/// salidas ANTES del despacho (415 de Content-Type, JSON inválido) no
+/// emiten, ni tampoco las que cortan dentro del Request antes de tocar el
+/// servicio (400 de versión MCP, 404 de sesión desconocida): no ejecutan
+/// nada medible.
 async fn handle_post(request: HttpRequest, state: &HttpMcpState) -> HttpResponse {
     let content_type = request.header("content-type").unwrap_or_default();
     if !content_type.is_empty()
@@ -988,6 +996,17 @@ async fn handle_post(request: HttpRequest, state: &HttpMcpState) -> HttpResponse
         Ok(message) => message,
         Err(error) => return bad_request(format!("cuerpo JSON-RPC inválido: {error}")),
     };
+
+    // FASE 0: el chequeo de auth YA terminó en `handle_request` — aquí SOLO
+    // se añade el medidor, sin reordenar ni tocar la lógica. method/tool
+    // salen del JSON GENÉRICO del cuerpo (ya en memoria): el body es el
+    // JSON-RPC canónico, así que no dependemos del serde de rmcp ni
+    // re-codificamos el mensaje tipado ya parseado.
+    let t0 = Instant::now();
+    let req_bytes = request.body.len();
+    let (rpc_method, tool) = metodo_y_tool(&request.body);
+    // Peek que NO conecta (D8): stats sólo si la conexión YA está viva.
+    let before_stats = peek_stats(&state.prototype);
 
     match message {
         ClientJsonRpcMessage::Request(jsonrpc_request) => {
@@ -1025,6 +1044,14 @@ async fn handle_post(request: HttpRequest, state: &HttpMcpState) -> HttpResponse
                 )
             };
 
+            // FASE 0: identidad para la métrica (sólo nombres, jamás
+            // argumentos). Se mueve al primer brazo que la consuma.
+            let ident = PerfIdent {
+                session_id: &session_id,
+                method: rpc_method.as_deref().unwrap_or_default(),
+                tool: tool.as_deref(),
+            };
+
             let server = state.prototype.clone().with_session(session_id.clone());
             let (transport, mut receiver) =
                 OneshotTransport::<RoleServer>::new(ClientJsonRpcMessage::Request(jsonrpc_request));
@@ -1056,6 +1083,20 @@ async fn handle_post(request: HttpRequest, state: &HttpMcpState) -> HttpResponse
             match response {
                 Ok(Some(message)) => match serde_json::to_vec(&message) {
                     Ok(body) => {
+                        // FASE 0: el brazo feliz emite SIEMPRE una línea
+                        // (wall incluye la serialización; deltas entre el
+                        // peek de stats antes y después del despacho).
+                        let wall_ms = ms_desde(t0);
+                        let after_stats = peek_stats(&state.prototype);
+                        emit_metric(
+                            ident,
+                            wall_ms,
+                            req_bytes,
+                            body.len(),
+                            respuesta_es_error(&body),
+                            before_stats,
+                            after_stats,
+                        );
                         let mut response = HttpResponse::new(200).with_json(body);
                         if new_session {
                             response = response.with_header("Mcp-Session-Id", session_id);
@@ -1064,14 +1105,21 @@ async fn handle_post(request: HttpRequest, state: &HttpMcpState) -> HttpResponse
                     }
                     Err(error) => {
                         tracing::error!(%error, "serializando respuesta MCP");
+                        fallo_metric(ident, t0, req_bytes, before_stats);
                         HttpResponse::new(500)
                     }
                 },
                 Ok(None) => {
                     tracing::error!("el servicio MCP cerró sin respuesta terminal");
+                    fallo_metric(ident, t0, req_bytes, before_stats);
                     HttpResponse::new(500)
                 }
-                Err(_) => HttpResponse::new(500),
+                Err(_) => {
+                    // Timeout: best-effort (is_error=true, resp_bytes=0 y
+                    // sin deltas: la petición falló).
+                    fallo_metric(ident, t0, req_bytes, before_stats);
+                    HttpResponse::new(500)
+                }
             }
         }
         // Notificaciones (p. ej. notifications/initialized): aceptadas.
@@ -1081,6 +1129,117 @@ async fn handle_post(request: HttpRequest, state: &HttpMcpState) -> HttpResponse
             bad_request("un servidor MCP sin push no acepta respuestas JSON-RPC".to_owned())
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// FASE 0: métricas por petición (perf.rs)
+// ---------------------------------------------------------------------------
+
+/// Identidad de la petición para el registro de métricas: SOLO nombres
+/// (método JSON-RPC, tool) y el id de sesión — jamás argumentos.
+struct PerfIdent<'a> {
+    session_id: &'a str,
+    method: &'a str,
+    tool: Option<&'a str>,
+}
+
+/// Arma el `ToolCallRecord` con los deltas antes→después y lo emite
+/// ([`perf::emit`]: tracing target `perf` + JSONL si la env lo pide).
+/// Best-effort: jamás afecta a la petición.
+fn emit_metric(
+    ident: PerfIdent<'_>,
+    wall_ms: u64,
+    req_bytes: usize,
+    resp_bytes: usize,
+    is_error: bool,
+    before: Option<ConnStats>,
+    after: Option<ConnStats>,
+) {
+    let delta = perf::stats_delta(before, after);
+    let record = perf::ToolCallRecord {
+        ts_unix_ms: perf::unix_now_ms(),
+        session_id: ident.session_id.to_owned(),
+        method: ident.method.to_owned(),
+        tool: ident.tool.map(str::to_owned),
+        wall_ms,
+        req_bytes,
+        resp_bytes,
+        is_error,
+        commands_delta: delta.commands,
+        rate_wait_ms_delta: delta.rate_wait_ms,
+        net_wait_ms_delta: delta.net_wait_ms,
+        book_refresh_ms_delta: delta.book_refresh_ms,
+        floods_delta: delta.floods,
+        reconnects_delta: delta.reconnects,
+        current_rate: delta.current_rate,
+        was_disconnected: before.is_none(),
+    };
+    perf::emit(&record);
+}
+
+/// Brazo de error (500/timeout): best-effort con `is_error = true`,
+/// `resp_bytes = 0` y SIN deltas (`after = None`: la petición falló).
+fn fallo_metric(ident: PerfIdent<'_>, t0: Instant, req_bytes: usize, before: Option<ConnStats>) {
+    emit_metric(ident, ms_desde(t0), req_bytes, 0, true, before, None);
+}
+
+/// Stats de la conexión viva SIN conectar nada (peek perezoso D8): `None`
+/// si no hay perfil actual, la celda está vacía o hay una conexión EN
+/// CURSO. `None` también marca `was_disconnected` en el registro.
+fn peek_stats(server: &BotServer) -> Option<ConnStats> {
+    server
+        .profiles()
+        .current_if_connected()
+        .map(|perfil| perfil.connection().stats())
+}
+
+/// ms transcurridos desde `t0` (saturado a u64).
+fn ms_desde(t0: Instant) -> u64 {
+    u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Extrae (método JSON-RPC, nombre de tool) del CUERPO crudo de la
+/// petición. Vía deliberada: parsear el body a `serde_json::Value`
+/// genérico — el cuerpo YA es el JSON-RPC canónico, así que no dependemos
+/// del serde de rmcp ni re-codificamos el mensaje tipado ya parseado.
+/// `tool` SOLO para `tools/call` (`params.name`); jamás se mira
+/// `arguments` (privacidad del módulo).
+fn metodo_y_tool(body: &[u8]) -> (Option<String>, Option<String>) {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return (None, None);
+    };
+    let method = value
+        .get("method")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let tool = if method.as_deref() == Some("tools/call") {
+        value
+            .get("params")
+            .and_then(|params| params.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    (method, tool)
+}
+
+/// ¿La respuesta es un error? Error JSON-RPC de protocolo (campo `error` a
+/// nivel superior) o resultado de tool marcado `isError: true` (spec MCP).
+/// Body no-JSON → tratamos como error (no debería ocurrir: se acaba de
+/// serializar).
+fn respuesta_es_error(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return true;
+    };
+    if value.get("error").is_some() {
+        return true;
+    }
+    value
+        .get("result")
+        .and_then(|result| result.get("isError"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// `peer_info` sintetizado para peticiones stateless sin sesión: la versión
@@ -1760,5 +1919,99 @@ mod tests {
                 .expect_err("XFP duplicada"),
             AuthError::ForbiddenHttps
         );
+    }
+
+    // ---- FASE 0: métricas por petición (handle_post) ----
+
+    /// Directorio temporal único, borrado al soltarlo (misma receta que los
+    /// tests de integración).
+    struct DirTemporal(std::path::PathBuf);
+
+    impl DirTemporal {
+        fn nuevo(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("el reloj avanza")
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "bot-edicion-http-auth-{tag}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("crear directorio temporal");
+            Self(dir)
+        }
+
+        fn ruta(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for DirTemporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// POST `tools/list` IN-PROCESS (sin socket): `handle_post` emite UNA
+    /// línea al JSONL apuntado por la env, con method/tamaños correctos,
+    /// `was_disconnected` (perfil offline, peek sin conexión) y SIN nada
+    /// sensible (arguments/Bearer jamás).
+    #[tokio::test]
+    async fn handle_post_tools_list_emite_una_linea_perf() {
+        // Tokio Mutex a propósito: el guard CRUZA el await de handle_post
+        // (ver la doc del lock en perf.rs).
+        let _guard = crate::perf::perf_env_lock().lock().await;
+        let tmp = DirTemporal::nuevo("perf-tools-list");
+        let jsonl = tmp.ruta().join("perf.jsonl");
+        // Data dir OFFLINE: el perfil `local` nunca se conecta (D8: el peek
+        // no fuerza la conexión).
+        std::fs::write(
+            tmp.ruta().join("profiles.toml"),
+            "[profiles.local]\nhost = \"teaspeak\"\nport = 9987\n",
+        )
+        .expect("escribir profiles.toml");
+        let manager = std::sync::Arc::new(
+            crate::server::ProfileManager::open(tmp.ruta()).expect("abrir perfiles"),
+        );
+        let state = HttpMcpState {
+            auth: HttpAuth::new(String::new(), true),
+            sessions: SessionRegistry::new(),
+            prototype: BotServer::new("local".to_owned(), manager),
+        };
+
+        let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_vec();
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let request = parse_request(head.into_bytes(), body).expect("petición válida");
+
+        // Con la env apuntando al JSONL temporal: UNA línea. La env se
+        // restaura siempre (cerrojo compartido con los tests de perf.rs).
+        let previo = std::env::var(crate::perf::PERF_LOG_ENV).ok();
+        unsafe { std::env::set_var(crate::perf::PERF_LOG_ENV, &jsonl) };
+        let response = handle_post(request, &state).await;
+        match previo {
+            Some(valor) => unsafe { std::env::set_var(crate::perf::PERF_LOG_ENV, valor) },
+            None => unsafe { std::env::remove_var(crate::perf::PERF_LOG_ENV) },
+        }
+
+        assert_eq!(response.status, 200, "tools/list debe responder 200");
+        let contenido = std::fs::read_to_string(&jsonl).expect("el JSONL debe existir");
+        let lineas: Vec<&str> = contenido.lines().collect();
+        assert_eq!(lineas.len(), 1, "UNA línea por petición: {contenido}");
+        let record: crate::perf::ToolCallRecord =
+            serde_json::from_str(lineas[0]).expect("línea JSONL válida");
+        assert_eq!(record.method, "tools/list");
+        assert_eq!(record.tool, None, "tools/list no lleva tool");
+        assert!(!record.is_error, "tools/list OK no es error");
+        assert!(record.resp_bytes > 0, "hubo cuerpo de respuesta");
+        assert!(record.wall_ms < 60_000, "offline: respuesta inmediata");
+        assert!(record.was_disconnected, "peek sin conexión viva → true");
+        assert_eq!(record.commands_delta, 0, "sin conexión: deltas a cero");
+        // Privacidad: sin argumentos ni material sensible en la línea.
+        assert!(!contenido.contains("arguments"));
+        assert!(!contenido.contains("Bearer"));
     }
 }

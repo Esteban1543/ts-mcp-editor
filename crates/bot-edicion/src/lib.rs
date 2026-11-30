@@ -18,6 +18,7 @@ pub mod enroll;
 pub mod error;
 pub mod http_auth;
 pub mod live;
+pub mod perf;
 pub mod profiles;
 pub mod server;
 pub mod tools;

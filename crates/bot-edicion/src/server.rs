@@ -1207,6 +1207,15 @@ impl BotServer {
         &self.session_id
     }
 
+    /// El gestor de perfiles compartido (Fase 0, acceso de SOLO LECTURA
+    /// para `http_auth`): la métrica por petición hace el peek de
+    /// `ConnStats` vía [`ProfileManager::current_if_connected`], que JAMÁS
+    /// fuerza la conexión (D8).
+    #[must_use]
+    pub(crate) fn profiles(&self) -> &Arc<ProfileManager> {
+        &self.state.profiles
+    }
+
     /// El contexto que reciben las tools (ver `tools::ToolCtx`). El dueño
     /// de este ctx SOSTIENE una actividad ([`ActivityGuard`]): la tool
     /// completa cuenta como en curso para el watcher de inactividad,
