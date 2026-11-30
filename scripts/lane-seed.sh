@@ -29,14 +29,21 @@ L1="${LANES_A[0]}"
 rm -rf "$ROOT/.bench-data/$L1"
 "$ROOT/scripts/lane.sh" "$L1" up --fresh
 
-# 2) Token serveradmin del fixture del carril: primer arranque lo imprime.
+# 2) Token serveradmin del fixture del carril: sólo lo imprime el PRIMER
+#    arranque (en los logs); se extrae igual que scripts/ts-token.sh pero
+#    contra el fixture del carril. Guarda admin_token.txt para reuso.
 PW_T1_FILE="$ROOT/.bench-data/$L1/teaspeak/admin_token.txt"
-for _ in $(seq 1 30); do [[ -s "$PW_T1_FILE" ]] && break; sleep 2; done
-T1="$(cat "$PW_T1_FILE" 2>/dev/null || true)"
-if [[ -z "$T1" ]]; then
-  echo "ERROR: el fixture de $L1 no imprimió el token serveradmin" >&2
-  exit 1
-fi
+T1=""
+for _ in $(seq 1 30); do
+  T1="$(LANE="$L1" docker compose -f "$ROOT/bench-lane.yml" \
+    logs --no-color --no-log-prefix teaspeak 2>/dev/null \
+    | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\x1b\[K//g' \
+    | awk '/serveradmin token/{getline; for (i = 1; i <= NF; i++) if ($i ~ /^[A-Za-z0-9]{32}$/) {print $i; exit}}' || true)"
+  if [[ -n "$T1" ]]; then break; fi
+  sleep 2
+done
+[[ -n "$T1" ]] || { echo "ERROR: el fixture de $L1 no imprimió el token serveradmin" >&2; exit 1; }
+mkdir -p "$(dirname "$PW_T1_FILE")"; umask 077; printf '%s\n' "$T1" > "$PW_T1_FILE"
 
 # 3) Seed del tamaño (corre DENTRO del mcp del carril: red del carril).
 "$ROOT/scripts/lane.sh" "$L1" exec \
