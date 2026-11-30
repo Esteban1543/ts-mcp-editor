@@ -15,6 +15,27 @@
 3. El MCP del banco sirve en `127.0.0.1:8766` (sólo loopback) con
    `BOT_EDICION_PERF_LOG` (JSONL de métricas por tool).
 
+## Recuperación tras un reset del fixture
+
+`scripts/ts-reset.sh` borra la BD del TS → el perfil `local` pierde su
+Server Admin y el token serveradmin queda libre de nuevo. Secuencia de
+recuperación (usada y verificada el 2026-11-30):
+
+1. `ts-reset.sh` → imprime el token T1 NUEVO (guárdalo para seed).
+2. Contraseña del QUERY: `docker compose -f dev.compose.yml logs teaspeak |
+   grep -aoE 'Password: [A-Za-z0-9]+' | tail -1` (se regenera en cada reset;
+   el QUERY escucha en `teaspeak:10101` TCP, NO en el 10011 estándar).
+3. Con el QUERY (login `serveradmin`): `use 1` +
+   `privilegekeyadd tokentype=0 tokenid1=9 tokenid2=0` → token T2 para el
+   grupo Server Admin (sgid 9).
+4. Contra el banco: `server_connect {"host":"teaspeak","port":9987,
+   "privilege_key":"<T2>"}` — re-enrola el perfil `local` existente con la
+   MISMA identidad (consumo único de T2; T1 queda para `seed`).
+
+**Por qué T2 aparte:** G2 impide crear tokens o añadir miembros al grupo
+Server Admin desde el MCP, y el token T1 es de un solo uso — seed y editor
+necesitan admin cada uno por su lado.
+
 ## Hipótesis a confirmar o descartar
 
 | # | Hipótesis | Confirmación |

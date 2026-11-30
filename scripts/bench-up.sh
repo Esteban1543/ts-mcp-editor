@@ -47,12 +47,14 @@ fi
 # 3) banco arriba.
 docker compose -f "$ROOT/bench.compose.yml" up -d --build >/dev/null
 
-# 4) espera el puerto (la primera arranque compila el binario: margen 300 s).
-echo "esperando 127.0.0.1:$PORT (compila al arrancar; hasta 300 s)…"
+# 4) espera una RESPUESTA HTTP real (la primera arranque compila el binario:
+#    el proxy de docker acepta TCP aunque nada escuche dentro aún; hasta 300 s).
+echo "esperando respuesta HTTP en 127.0.0.1:$PORT (compila al arrancar; hasta 300 s)…"
 for _ in $(seq 1 300); do
-  if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
-    exec 3>&- 3<&-
-    echo "MCP del banco ARRIBA en http://127.0.0.1:$PORT/mcp"
+  codigo="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/mcp" \
+    -H 'Content-Type: application/json' -d '{}' --max-time 2 || true)"
+  if [[ -n "$codigo" && "$codigo" != "000" ]]; then
+    echo "MCP del banco ARRIBA en http://127.0.0.1:$PORT/mcp (HTTP $codigo a la petición vacía)"
     echo "  token: el de .env.dev (BOT_EDICION_HTTP_TOKEN)"
     echo "  latencia: scripts/netem.sh <ms>|off"
     echo "  logs:     docker compose -f bench.compose.yml logs -f mcp"
