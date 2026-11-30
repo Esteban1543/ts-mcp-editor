@@ -205,13 +205,64 @@ impl Snapshot {
     }
 }
 
+/// Tiempos por sección de [`capture`] (Fase 0 del plan de rendimiento):
+/// ms de wall de cada tramo de lecturas, más los conteos que explican el
+/// coste (canales, grupos, ámbito de clientes, pares canal-cliente). Se
+/// publica como UNA línea `tracing` (target `perf`, nivel `info`) al
+/// terminar la captura; los ms del total incluyen todo.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CaptureTimings {
+    /// ms de `server_info`.
+    pub server_info_ms: u64,
+    /// ms del árbol de canales + permisos por canal (N + 1 comandos).
+    pub channels_ms: u64,
+    /// ms de los grupos de servidor: permisos + miembros (2 por grupo).
+    pub server_groups_ms: u64,
+    /// ms de los grupos de canal: permisos (1 por grupo).
+    pub channel_groups_ms: u64,
+    /// ms de las asignaciones de grupo de canal.
+    pub assignments_ms: u64,
+    /// ms de clientes conectados + enriquecido del ámbito (clientdbinfo).
+    pub scope_ms: u64,
+    /// ms de los permisos directos por cliente del ámbito.
+    pub client_perms_ms: u64,
+    /// ms de los permisos canal-cliente (pares).
+    pub channel_client_pairs_ms: u64,
+    /// Canales capturados.
+    pub channels: u64,
+    /// Grupos de servidor capturados.
+    pub server_groups: u64,
+    /// Grupos de canal capturados.
+    pub channel_groups: u64,
+    /// Clientes del ámbito (conectados ∪ miembros ∪ asignaciones).
+    pub scope_clients: u64,
+    /// Pares (canal, cliente) consultados.
+    pub pairs: u64,
+}
+
+impl CaptureTimings {
+    /// ms redondeados de un tramo.
+    fn ms(d: std::time::Duration) -> u64 {
+        (d.as_micros() + 500) as u64 / 1000
+    }
+}
+
 /// Captura el estado completo del servidor (tarea 3.1). Tolerante al 1281
 /// (`TsError::Empty`) en TODAS las lecturas —no tener permisos asignados es
 /// el caso normal—; cualquier otro error se propaga.
+///
+/// Fase 0 del plan de rendimiento: mide cada sección ([`CaptureTimings`]) y
+/// al terminar publica la línea `capture_sections` con los ms y conteos.
 pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
+    let total = std::time::Instant::now();
+    let mut t = CaptureTimings::default();
+
+    let section = std::time::Instant::now();
     let server = api.server_info().await?;
+    t.server_info_ms = CaptureTimings::ms(section.elapsed());
 
     // Nivel 3: árbol de canales + permisos por canal.
+    let section = std::time::Instant::now();
     let mut channels: Vec<ChannelSnapshot> = Vec::new();
     let mut raw_channels = match api.channels().await {
         Ok(c) => c,
@@ -234,8 +285,11 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
             perms,
         });
     }
+    t.channels_ms = CaptureTimings::ms(section.elapsed());
+    t.channels = u64::try_from(channels.len()).unwrap_or(u64::MAX);
 
     // Nivel 1: grupos de servidor con permisos y miembros.
+    let section = std::time::Instant::now();
     let mut server_groups = Vec::new();
     let mut group_members_raw: Vec<ClientRef> = Vec::new();
     for g in api.server_groups().await? {
@@ -254,8 +308,11 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
             members: members.into_iter().map(member_of).collect(),
         });
     }
+    t.server_groups_ms = CaptureTimings::ms(section.elapsed());
+    t.server_groups = u64::try_from(server_groups.len()).unwrap_or(u64::MAX);
 
     // Nivel 4: grupos de canal con permisos (miembros → assignments).
+    let section = std::time::Instant::now();
     let mut channel_groups = Vec::new();
     for g in api.channel_groups().await? {
         let perms = perms_or_empty(api, &PermTarget::ChannelGroup { cgid: g.id }).await?;
@@ -267,17 +324,22 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
             members: Vec::new(),
         });
     }
+    t.channel_groups_ms = CaptureTimings::ms(section.elapsed());
+    t.channel_groups = u64::try_from(channel_groups.len()).unwrap_or(u64::MAX);
 
     // Asignaciones de grupo de canal (miembros reales del nivel 4).
+    let section = std::time::Instant::now();
     let mut assignments = match api.channel_group_assignments().await {
         Ok(a) => a,
         Err(e) if is_empty_result(&e) => Vec::new(),
         Err(e) => return Err(e),
     };
     assignments.sort_by_key(|a| (a.cid, a.cgid, a.cldbid));
+    t.assignments_ms = CaptureTimings::ms(section.elapsed());
 
     // Ámbito de clientes (heurística del doc del módulo): conectados ∪
     // miembros de grupos ∪ cldbids de asignaciones (enriquecidos con la base).
+    let section = std::time::Instant::now();
     let connected = match api.clients().await {
         Ok(c) => c,
         Err(e) if is_empty_result(&e) => Vec::new(),
@@ -297,8 +359,11 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
             scope.insert(c.cldbid, c);
         }
     }
+    t.scope_ms = CaptureTimings::ms(section.elapsed());
+    t.scope_clients = u64::try_from(scope.len()).unwrap_or(u64::MAX);
 
     // Nivel 2: permisos directos por cliente del ámbito.
+    let section = std::time::Instant::now();
     let mut client_perms = Vec::new();
     for c in scope.values() {
         let perms = perms_or_empty(api, &PermTarget::Client { cldbid: c.cldbid }).await?;
@@ -311,8 +376,10 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
             perms,
         });
     }
+    t.client_perms_ms = CaptureTimings::ms(section.elapsed());
 
     // Nivel 5: pares (cid, cldbid) = asignaciones ∪ canal actual de conectados.
+    let section = std::time::Instant::now();
     let mut pairs: BTreeSet<(u32, u32)> = BTreeSet::new();
     for a in &assignments {
         pairs.insert((a.cid, a.cldbid));
@@ -323,6 +390,7 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
         }
     }
     let mut channel_client_perms = Vec::new();
+    t.pairs = u64::try_from(pairs.len()).unwrap_or(u64::MAX);
     for (cid, cldbid) in pairs {
         let perms = perms_or_empty(api, &PermTarget::ChannelClient { cid, cldbid }).await?;
         if perms.is_empty() {
@@ -330,6 +398,29 @@ pub async fn capture(api: &impl SnapshotSource) -> Result<Snapshot, ApiError> {
         }
         channel_client_perms.push(ChannelClientPerms { cid, cldbid, perms });
     }
+    t.channel_client_pairs_ms = CaptureTimings::ms(section.elapsed());
+
+    // Fase 0 del plan de rendimiento: UNA línea con el desglose completo
+    // (target `perf`; la capa bot-edicion publica sus métricas con el mismo
+    // target para poder filtrarlas juntas con RUST_LOG=perf=info).
+    tracing::info!(
+        target: "perf",
+        total_ms = CaptureTimings::ms(total.elapsed()),
+        server_info_ms = t.server_info_ms,
+        channels_ms = t.channels_ms,
+        server_groups_ms = t.server_groups_ms,
+        channel_groups_ms = t.channel_groups_ms,
+        assignments_ms = t.assignments_ms,
+        scope_ms = t.scope_ms,
+        client_perms_ms = t.client_perms_ms,
+        channel_client_pairs_ms = t.channel_client_pairs_ms,
+        channels = t.channels,
+        server_groups = t.server_groups,
+        channel_groups = t.channel_groups,
+        scope_clients = t.scope_clients,
+        pairs = t.pairs,
+        "capture_sections"
+    );
 
     Ok(Snapshot {
         schema_version: Snapshot::SCHEMA_VERSION,
