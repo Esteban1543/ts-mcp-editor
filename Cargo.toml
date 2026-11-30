@@ -6,6 +6,7 @@ members = [
     "crates/bed-conn",
     "crates/bed-core",
     "crates/bot-edicion",
+    "crates/perf-lab",
     "spikes/phase0",
     "spikes/phase1-grant",
     "xtask",

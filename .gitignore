@@ -6,6 +6,8 @@ dist/
 # Datos en vivo del bot (master.key, perfiles, auditoría) y secretos
 # (.env de producción y .env.dev de dev)
 .data/
+# Laboratorio de rendimiento (copia del data + resultados CSV)
+.bench-data/
 .env
 .env.dev
 *.key

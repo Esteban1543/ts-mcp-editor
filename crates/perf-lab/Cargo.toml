@@ -1,0 +1,21 @@
+[package]
+name = "perf-lab"
+description = "Laboratorio de rendimiento del Bot Edicion: seed de datos sintéticos y benchmark HTTP del MCP (Fase 1 del plan de rendimiento)"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Fase 1 del plan de rendimiento. SIN bed-core ni bot-edicion a propósito:
+# esos crates se instrumentan EN PARALELO y un build de perf-lab sólo debe
+# compilar bed-conn (estable). El protocolo crudo basta para seed.
+[dependencies]
+bed-conn = { path = "../bed-conn" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "env-filter"] }
