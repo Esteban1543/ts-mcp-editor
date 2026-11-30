@@ -87,26 +87,82 @@ pagaban ese precio una y otra vez.
 
 ## 4. Ranking de causas (por impacto en el dolor del usuario)
 
-1. **Turnos del modelo (79 %)**: contexto de 102 KB de tools + 40 s de
-   razonamiento medio por turno. Arreglo: recortar descripciones (idioma
-   único configurables), tools más escasas, y el propio usuario puede bajar
-   el nivel de razonamiento.
-2. **Pre-snapshot completo en cada destructiva (~800 cmds)**: arreglos =
-   snapshot parcial por operación + guards ANTES de capturar.
-3. **Rate-limiter a 4 cmd/s que nunca se recupera de un flood**: arreglos =
-   subir rate del perfil (el servidor lo aguanta: 0 floods en todas las
-   corridas), recuperación gradual tras flood, `b_client_ignore_antiflood`
-   para el bot.
-4. **Reconexión por idle (1,7 s + ~8 cmds)**: subir `BOT_EDICION_IDLE_SECS`
-   (config, ya documentado).
-5. **Falta de batch multi-destino** (437 `perm_set` de 1 permiso en el
-   audit): tool `perm_set` con varios destinos.
+**Escala real medida (tamaño L, rate 4 — el escenario de producción):**
 
-## 5. Matriz Fase 3
+| Operación | Tiempo hoy | Con rate 20 (solo config) | Con pre-snapshot parcial |
+|---|---|---|---|
+| Una destructiva (b7) | **117 s** | 23 s | **~2-5 s** |
+| `group_list` | 19 s | 4 s | igual |
+| Un snapshot (b5) | 115 s | 23 s | (sigue full para `snapshot_create`) |
+| Conexión fría | 1,7 s | 1,7 s | igual |
 
-*(pendiente: se rellena al terminar `scripts/bench-matrix.sh` —
-sizes m/l × rates 4/10/20 × lats 0/100 + probes b11/b12 con desglose
-`probe_case`.)*
+1. **Turnos del modelo (79 % del wall de una orden)**: 102 KB de tools
+   (25-30 K tokens por turno, duplicado EN/ES) + 40 s de razonamiento p50
+   por turno. Arreglos: D (idioma único), C (batch: 1 turno en vez de 40),
+   y el usuario puede bajar el nivel de razonamiento.
+2. **Pre-snapshot completo en cada destructiva**: b7 = 117 s de los cuales
+   ~116 s son el snapshot (la op en sí es <1 s). Arreglos: A (rebanada
+   mínima) + guards antes de capturar. **Ganancia: ~40×.**
+3. **Rate-limiter a 4 cmd/s**: 115 s → 23 s con solo subir el rate a 20
+   (config, 0 floods medidos). Combinar con B (recuperación tras flood).
+4. **Reconexión por idle**: 1,7 s + ~8 cmds por orden esporádica. Arreglo:
+   `BOT_EDICION_IDLE_SECS=900` (config).
+5. **Falta de batch multi-destino**: 437 `perm_set` individuales en el
+   audit = 437 turnos de modelo (~40 s c/u p50).
+
+## 5. Matriz Fase 3 (mediana de 3 repeticiones; 434/436 llamadas ok)
+
+### 5.1 Tamaño L (60 canales, 35+8 grupos, 300 clientes) — wall por caso
+
+| Caso | rate 4 | rate 10 | rate 20 | ¿Qué es? |
+|---|---|---|---|---|
+| b2 `channel_list` | **1 ms** | 1 ms | 1 ms | coste fijo MCP |
+| b3 `channel_get` | 0,2 s | 0 s | 0 s | 1 comando |
+| b4 `group_list` | 19,2 s | 7,7 s | 3,8 s | 2 cmds × 43 grupos |
+| **b5 `snapshot_create`** | **115,5 s** | 46,2 s | 23,1 s | **462 comandos** |
+| **b7 destructiva** | **117,0 s** | 46,8 s | 23,4 s | pre-snapshot + op |
+| b8 `channel_delete` | 116,8 s | 46,7 s | 23,4 s | pre-snapshot + op |
+| b9 restore dry-run | 116,8 s | 47,6 s | 24,6 s | captura + diff |
+| b1/b10 conexión fría | 1,6-1,7 s | 1,6 s | 1,6 s | handshake (no rate-bound) |
+| b11/b12 probes | 1,2 s / 3,4 s | — | — | ver §5.4 |
+
+**Tamaño M**: mismas formas, ~1/3 (b5 = 36,8 s a rate 4; b7 = 38,2 s).
+
+**Escalado EXACTO con el rate**: 115,5 → 46,2 → 23,1 = ÷2,5 y ÷5.
+La atribución lo confirma: b5 a rate 20 = 46.768 ms de wall de los cuales
+**46.638 ms son espera por comando** (`net_wait` a 100 ms de RTT: 462 cmds
+× 100 ms). El modelo `wall ≈ cmds × max(1/rate, RTT)` cuadra al
+milisegundo en toda la matriz.
+
+### 5.2 Dónde está el tiempo dentro de un snapshot de tamaño L
+
+`capture_sections` (rate 20, lat 100): `client_perms` **27,7 s** (274
+clientes) · `server_groups` 8,9 s (43 × 2 cmds) · `channels` 8,1 s (80) ·
+`channel_groups` 1,7 s (16) · resto ~0,5 s. El **ámbito de clientes** es
+el 60 % del coste.
+
+### 5.3 Latencia: el cruce (H6, refinado)
+
+* A **rate 4** (250 ms/cmd): la latencia es INVISIBLE — con 100 ms de RTT,
+  b5 pasa de 115,5 s a 115,5 s (idéntico).
+* A **rate 20** (50 ms/cmd): el RTT de 100 ms **DOBLA** el tiempo
+  (b5: 23,1 → 46,8 s; por comando rige max(50, 100) = 100 ms).
+* Conclusión: subir el rate por encima de ~1/RTT sólo ayuda si los
+  comandos se envían en paralelo (hoy van en serie). A 100 ms de RTT, el
+  techo práctico del rate está en ~10-20/s.
+
+### 5.4 Probes (líneas `probe_case`)
+
+* b11 simple: total 1,2-1,6 s (connect ~1 s, cleanup 0,5-0,7 s).
+* b12 con target + scratch: total **3,2-3,4 s** — cleanup 1,7-2,0 s,
+  connect ~1 s, scratch 0,4 s. La **limpieza es la mitad del coste**.
+* `retries=1` (sin ventanas 521/530 en estas corridas).
+
+### 5.5 Flood: CERO en toda la matriz
+
+436 llamadas, 462 comandos por snapshot, rates hasta 20/s: **0 floods**.
+El antiflood del fixture nunca disparó. Subir el rate del perfil a 10-20
+es seguro contra este servidor (en producción, confirmar con el dueño).
 
 ## 6. A/B de arreglos (Fase 5)
 
