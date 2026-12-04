@@ -15,11 +15,19 @@
 //!   reutilizado tal cual —incluida su resolución de destino
 //!   `resolved_target`: forma plana `target_type` + campos del nivel, o
 //!   `target` anidado legado— y su espejo de esquema que oculta el legado).
-//! * Ejecución: por entrada corre el MISMO camino core que `perm_set`
-//!   ([`perm_set_core`]: validación de catálogo + guards vía la api
-//!   GUARDADA (G1–G5, D11) + salida estructurada). Una entrada que falla
-//!   NO aborta el lote: su error queda en `results` y el resto sigue
-//!   (mismo contrato que `probe_run` con sus casos).
+//! * Ejecución: las entradas corren el MISMO camino core que `perm_set`
+//!   ([`perm_set_core_in`]: validación de catálogo + guards vía la api
+//!   GUARDADA (G1–G5, D11) + salida estructurada) COMPARTIENDO la
+//!   resolución de destinos: UNA sola lectura de
+//!   servergrouplist/channelgrouplist por LLAMADA (cache local en
+//!   [`GroupResolver`]; ola 2 — el coste baja a `1 + 2×N` comandos para N
+//!   entradas: 1 lectura de lista + lectura previa y escritura por
+//!   entrada). Cada fila OK trae `perms`, el estado RESULTANTE del destino
+//!   (lectura previa + lo escrito): el modelo ya no necesita un
+//!   `perm_list` de verificación por destino (medido en O2: 5 llamadas
+//!   extra). Una entrada que falla NO aborta el lote: su error queda en
+//!   `results` y el resto sigue (mismo contrato que `probe_run` con sus
+//!   casos).
 //! * Auditoría: UN evento RESUMIDO por llamada ([`audit_event`] con
 //!   conteos y destinos acotados a [`AUDIT_ROWS_LIMIT`]) — parte del
 //!   ahorro: 40 llamadas → 1 evento en el audit.
@@ -40,7 +48,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::server::BotServer;
-use crate::tools::changes::{PermSetArgs, PermTargetArg, audit_event, perm_set_core};
+use crate::tools::changes::{
+    GroupResolver, PermSetArgs, PermStateRow, PermTargetArg, audit_event, perm_set_core_in,
+};
 use crate::tools::{ToolCtx, ToolError};
 
 // ---------------------------------------------------------------------------
@@ -85,6 +95,16 @@ pub struct PermSetMultiEntryOutput {
     pub target: String,
     /// Entradas de permiso aplicadas (0 si la entrada falló).
     pub applied: usize,
+    /// EN: resulting permission state of the target AFTER applying this
+    /// entry (pre-write read + what was written, upsert by name) — same as
+    /// `perm_set`; verify with THIS, no extra perm_list calls. Absent when
+    /// the entry failed.
+    /// ES: estado resultante de los permisos del destino TRAS aplicar esta
+    /// entrada (lectura previa + lo escrito, upsert por nombre) — igual que
+    /// `perm_set`; verifica con ESTO, sin llamadas extra a perm_list.
+    /// Ausente si la entrada falló.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub perms: Option<Vec<PermStateRow>>,
     /// Error visible de la entrada (bilingüe, con causa y arreglo);
     /// ausente = la entrada se aplicó.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,11 +205,13 @@ fn perm_set_multi_audit_arguments(entries: &[PermSetArgs], output: &PermSetMulti
 // Núcleo puro (offline-testeable)
 // ---------------------------------------------------------------------------
 
-/// Núcleo de `perm_set_multi` (puro: api + args → salida): por entrada
-/// corre el MISMO camino core que `perm_set` ([`perm_set_core`]; la api
-/// llega GUARDADA —G1–G5 por entrada— y el catálogo valida los nombres).
-/// Una entrada que falla NO aborta el lote: su error queda en la fila y el
-/// resto sigue.
+/// Núcleo de `perm_set_multi` (puro: api + args → salida): las entradas
+/// corren el MISMO camino core que `perm_set`
+/// ([`perm_set_core_in`]; la api llega GUARDADA —G1–G5 por entrada— y el
+/// catálogo valida los nombres) COMPARTIENDO UN [`GroupResolver`]: UNA
+/// sola lectura de servergrouplist/channelgrouplist por LLAMADA (no una
+/// por entrada; ola 2). Una entrada que falla NO aborta el lote: su error
+/// queda en la fila y el resto sigue.
 ///
 /// Devuelve `Err` sólo si `entries` está vacía (misma regla que `perm_set`
 /// con `perms` vacía); los fallos REALES de cada entrada viajan en
@@ -206,18 +228,21 @@ pub async fn perm_set_multi_core(
                 .to_owned(),
         ));
     }
+    let mut groups = GroupResolver::default();
     let mut results = Vec::with_capacity(entries.len());
     for entry in entries {
         let target = entry_target_label(entry);
-        match perm_set_core(api, view, entry).await {
+        match perm_set_core_in(api, view, &mut groups, entry).await {
             Ok(output) => results.push(PermSetMultiEntryOutput {
                 target,
                 applied: output.applied,
+                perms: Some(output.perms),
                 error: None,
             }),
             Err(error) => results.push(PermSetMultiEntryOutput {
                 target,
                 applied: 0,
+                perms: None,
                 error: Some(error.message().to_owned()),
             }),
         }
@@ -245,20 +270,26 @@ impl BotServer {
     /// EN: BATCH set permissions on SEVERAL targets in ONE call — each
     /// entry has the SAME shape as `perm_set` (flat form: target_type + the
     /// fields of that level, or legacy nested `target`, plus `perms`). Use
-    /// it instead of N `perm_set` calls: one model turn instead of N.
-    /// Every entry runs the SAME core path as perm_set (catalog validation
-    /// + guards G1–G5 + audit); a FAILED entry does NOT abort the batch —
-    /// its error lands in `results` and the rest continues. Soft limit:
-    /// more than 50 entries only adds a warning to the note.
+    /// it instead of N `perm_set` calls: one model turn instead of N, and
+    /// ONE group-list read for the whole call (not one per entry). Every
+    /// entry runs the SAME core path as perm_set (catalog validation +
+    /// guards G1–G5 + audit); a FAILED entry does NOT abort the batch —
+    /// its error lands in `results` and the rest continues. Each OK row
+    /// carries `perms`: the target's resulting permission state — verify
+    /// with it, no extra perm_list calls. Soft limit: more than 50 entries
+    /// only adds a warning to the note.
     /// ES: LOTE fija permisos en VARIOS destinos en UNA llamada — cada
     /// entrada tiene la MISMA forma que `perm_set` (forma plana:
     /// target_type + los campos de ese nivel, o `target` anidado legado,
     /// más `perms`). Úsala en vez de N llamadas a `perm_set`: un turno del
-    /// modelo en lugar de N. Cada entrada corre el MISMO camino core que
-    /// perm_set (validación de catálogo + guards G1–G5 + auditoría); una
-    /// entrada que falla NO aborta el lote — su error queda en `results` y
-    /// el resto sigue. Límite suave: más de 50 entradas sólo añade un
-    /// aviso a la nota.
+    /// modelo en lugar de N, y UNA sola lectura de lista de grupos para
+    /// toda la llamada (no una por entrada). Cada entrada corre el MISMO
+    /// camino core que perm_set (validación de catálogo + guards G1–G5 +
+    /// auditoría); una entrada que falla NO aborta el lote — su error queda
+    /// en `results` y el resto sigue. Cada fila OK trae `perms`: el estado
+    /// resultante de los permisos del destino — verifica con él, sin
+    /// llamadas extra a perm_list. Límite suave: más de 50 entradas sólo
+    /// añade un aviso a la nota.
     /// Ejemplo / Example: {"entries":[{"target_type":"server_group","group":"VIP","perms":[{"name":"i_group_sort_id","value":10}]},{"target_type":"server_group","group":"Member","perms":[{"name":"i_group_sort_id","value":20}]}]}
     #[tool(name = "perm_set_multi")]
     async fn perm_set_multi(
@@ -323,7 +354,7 @@ mod tests {
     use bed_core::guards::{GuardConfig, GuardedApi};
     use bed_core::model::PermTarget;
 
-    use crate::tools::changes::{PermEntryArg, TargetType};
+    use crate::tools::changes::{PermEntryArg, TargetType, counting::CountingApi};
 
     /// GuardConfig del perfil "real" (espejo de `tests/tools_changes_core.rs`):
     /// protegido [9] (Server Admin normal), EDITOR cldbid 1 con grupos [9],
@@ -400,6 +431,16 @@ mod tests {
         assert!(out.results[0].error.is_none());
         assert_eq!(out.results[0].applied, 1);
         assert_eq!(out.results[0].target, "server_group '10'");
+        // Estado resultante en la fila OK (ola 2): contiene lo aplicado.
+        let perms = out.results[0].perms.as_ref().expect("fila OK con estado");
+        assert!(
+            perms
+                .iter()
+                .any(|p| p.name == "b_channel_create_temporary" && p.value == 1),
+            "estado resultante: {perms:?}"
+        );
+        // Fila fallida: SIN estado (ausente en el JSON).
+        assert!(out.results[1].perms.is_none(), "fila fallida sin estado");
         let g2 = out.results[1]
             .error
             .as_deref()
@@ -445,6 +486,68 @@ mod tests {
             !g9.iter().any(|p| p.name == "b_playlist_create"),
             "G2 dejó el grupo protegido intacto: {g9:?}"
         );
+    }
+
+    /// Ola 2: un lote de 3 entradas cuesta EXACTAMENTE 1 + 2×3 comandos —
+    /// 1 `servergrouplist` (resolución COMPARTIDA de toda la llamada, no
+    /// una por entrada) + 3 lecturas previas (`permlist`) + 3 escrituras
+    /// (`servergroupaddperm`). Y cada fila OK trae el ESTADO RESULTANTE del
+    /// destino (el modelo ya no necesita perm_list de verificación).
+    #[tokio::test]
+    async fn multi_3_entradas_cuesta_1_mas_2_por_entrada_y_trae_estado() {
+        let fake = FakeServer::new();
+        let api = GuardedApi::new(fake.clone(), guard_config());
+        let view = view(&api).await;
+        let contador = CountingApi::new(api);
+
+        // 3 entradas, dos grupos distintos (sgid 10 dos veces: la segunda
+        // debe ver lo escrito por la primera en su estado).
+        let entries = vec![
+            entrada_sgid(10, vec![perm("b_channel_create_temporary", 1)]),
+            entrada_sgid(11, vec![perm("i_channel_modify_power", 75)]),
+            entrada_sgid(10, vec![perm("b_playlist_create", 1)]),
+        ];
+        let out = perm_set_multi_core(&contador, &view, &entries)
+            .await
+            .expect("el lote se aplica");
+        assert_eq!(out.count_ok, 3, "todo aplicado: {out:?}");
+        assert_eq!(out.count_failed, 0);
+
+        // El conteo EXACTO de comandos.
+        assert_eq!(
+            contador.n("servergrouplist"),
+            1,
+            "UNA resolución por llamada (antes: 3): {:?}",
+            contador.nombres()
+        );
+        assert_eq!(contador.n("permlist"), 3, "lectura previa por entrada");
+        assert_eq!(contador.n("servergroupaddperm"), 3, "escritura por entrada");
+        assert_eq!(
+            contador.total(),
+            1 + 2 * 3,
+            "1 + 2×N comandos: {:?}",
+            contador.nombres()
+        );
+
+        // Estado resultante en cada fila: la fila 2 (misma sgid 10) ve TAMBIÉN
+        // lo que dejó la fila 0 (aplicación secuencial real).
+        let fila0 = out.results[0].perms.as_ref().expect("estado fila 0");
+        assert!(fila0.iter().any(|p| p.name == "b_channel_create_temporary"));
+        let fila2 = out.results[2].perms.as_ref().expect("estado fila 2");
+        assert!(
+            fila2.iter().any(|p| p.name == "b_channel_create_temporary")
+                && fila2
+                    .iter()
+                    .any(|p| p.name == "b_playlist_create" && p.value == 1),
+            "la fila 2 acumula el estado del destino tras las dos escrituras: {fila2:?}"
+        );
+        // El servidor lo confirma (la escritura es la fuente de verdad).
+        let g10 = contador
+            .api_interna()
+            .permissions(&PermTarget::ServerGroup { sgid: 10 })
+            .await
+            .expect("perms 10");
+        assert!(g10.iter().any(|p| p.name == "b_playlist_create"));
     }
 
     /// Lote vacío: error visible (misma regla que `perm_set` con `perms`

@@ -44,6 +44,7 @@ use serde_json::Value;
 
 use crate::server::{BotServer, ConnectedProfile};
 use crate::tools::changes::{PermTargetArg, TargetType, resolve_target};
+use crate::tools::lenient::lenient_opt_bool;
 use crate::tools::{ToolCtx, ToolError};
 
 /// Salida de `connection_status`.
@@ -506,6 +507,17 @@ pub struct GroupListArgs {
     /// EN: `server` or `channel`. ES: `server` (grupos de servidor) o
     /// `channel` (grupos de canal).
     pub kind: GroupKindArg,
+    /// EN: include member_count/perm_count (2 extra commands per normal
+    /// group — slow on big servers). DEFAULT FALSE: one list read, fast;
+    /// member_count/perm_count come back omitted. Pass counts=true only
+    /// when you actually need the sizes (e.g. cleanup audits).
+    /// ES: incluye member_count/perm_count (2 comandos extra por grupo
+    /// normal — lento en servidores grandes). POR DEFECTO false: una sola
+    /// lectura de lista, rápido; member_count/perm_count vienen omitidos.
+    /// Pide counts=true sólo si necesitas de verdad los tamaños (p. ej.
+    /// auditorías de limpieza).
+    #[serde(default, deserialize_with = "lenient_opt_bool")]
+    pub counts: Option<bool>,
 }
 
 /// Argumentos de `group_members`.
@@ -808,23 +820,29 @@ fn countable(type_: Option<u32>) -> bool {
     matches!(type_, None | Some(1))
 }
 
-/// Core de `group_list`: grupos del kind con member_count/perm_count.
+/// Core de `group_list`: grupos del kind, con member_count/perm_count
+/// SÓLO si `counts` (ola 2: default SIN conteos — una sola lectura de
+/// lista; el conteo cuesta 2 comandos por grupo asignable y el modelo la
+/// llama en casi todas las órdenes, 19 s medidos en tamaño L).
 ///
 /// member_count: server → `SnapshotSource::group_members`; channel →
 /// `channel_group_assignments` filtradas por cgid. perm_count →
-/// `permissions()` del destino. Plantilla/query → `None`.
+/// `permissions()` del destino. Plantilla/query → `None` (también sin
+/// counts). Con `counts == false`: member_count/perm_count SIEMPRE `None`
+/// y NO se lee ni asignaciones ni permisos (1 comando total).
 pub(crate) async fn group_list_core(
     api: &impl SnapshotSource,
     kind: GroupKindArg,
+    counts: bool,
 ) -> Result<GroupListOutput, ToolError> {
     let kind = GroupKind::from(kind);
     let groups = match kind {
         GroupKind::Server => api.server_groups().await?,
         GroupKind::Channel => api.channel_groups().await?,
     };
-    let assignments: Option<Vec<ChannelGroupAssignment>> = match kind {
-        GroupKind::Channel => Some(api.channel_group_assignments().await?),
-        GroupKind::Server => None,
+    let assignments: Option<Vec<ChannelGroupAssignment>> = match (kind, counts) {
+        (GroupKind::Channel, true) => Some(api.channel_group_assignments().await?),
+        _ => None,
     };
     let mut entries = Vec::new();
     for group in &groups {
@@ -832,7 +850,7 @@ pub(crate) async fn group_list_core(
             GroupKind::Server => PermTarget::ServerGroup { sgid: group.id },
             GroupKind::Channel => PermTarget::ChannelGroup { cgid: group.id },
         };
-        let member_count = if !countable(group.type_) {
+        let member_count = if !counts || !countable(group.type_) {
             None
         } else {
             // Best-effort (live): si el server rechaza el conteo de ESTE
@@ -856,7 +874,7 @@ pub(crate) async fn group_list_core(
                 ),
             }
         };
-        let perm_count = if countable(group.type_) {
+        let perm_count = if counts && countable(group.type_) {
             match api.permissions(&target).await {
                 Ok(perms) => Some(u32::try_from(perms.len()).unwrap_or(u32::MAX)),
                 Err(_) => None,
@@ -1292,9 +1310,17 @@ impl BotServer {
         Ok(Json(channel_get_core(state.api(), cid).await?))
     }
 
-    /// EN: List server or channel groups with type and member/permission
-    /// counts (read-only). ES: lista los grupos de servidor o de canal con
-    /// su tipo y conteos de miembros/permisos (sólo lectura).
+    /// EN: List server or channel groups (read-only). DEFAULT: WITHOUT
+    /// member/permission counts — one list read, fast (member_count and
+    /// perm_count come back omitted). Pass counts=true to include the
+    /// counts (2 extra commands per normal group; slow on big servers) —
+    /// only when you actually need the sizes.
+    /// ES: lista los grupos de servidor o de canal (sólo lectura). POR
+    /// DEFECTO: SIN conteos de miembros/permisos — una sola lectura de
+    /// lista, rápido (member_count y perm_count vienen omitidos). Pide
+    /// counts=true para incluir los conteos (2 comandos extra por grupo
+    /// normal; lento en servidores grandes) — sólo si de verdad necesitas
+    /// los tamaños.
     /// Ejemplo / Example: {"kind":"server"}
     #[tool(name = "group_list", annotations(read_only_hint = true))]
     async fn group_list(
@@ -1303,7 +1329,9 @@ impl BotServer {
     ) -> Result<Json<GroupListOutput>, ToolError> {
         let ctx = self.tool_ctx();
         let state = ctx.connected().await?;
-        Ok(Json(group_list_core(state.api(), args.kind).await?))
+        Ok(Json(
+            group_list_core(state.api(), args.kind, args.counts.unwrap_or(false)).await?,
+        ))
     }
 
     /// EN: Members of a server or channel group (read-only). ES: miembros
@@ -1374,13 +1402,28 @@ mod tests {
 
     use bed_core::catalog::Catalog;
     use bed_core::fake::FakeServer;
+    use bed_core::guards::{GuardConfig, GuardedApi};
     use bed_core::model::{ChannelProps, Group, PermEntry, PermValue};
     use bed_core::resolve::resolve_group as resolve_group_core;
     use serde_json::json;
 
     use super::*;
     use crate::server::ProfileManager;
+    use crate::tools::changes::counting::CountingApi;
     use crate::tools::schema::test_support;
+
+    /// GuardConfig de espejo (igual que changes.rs/batch.rs): protegido [9],
+    /// EDITOR cldbid 1 con grupos [9], SIN modo test. Para la api contable.
+    fn guard_config() -> GuardConfig {
+        GuardConfig {
+            protected_server_groups: vec![9],
+            editor_cldbid: 1,
+            editor_groups: vec![9],
+            identity_security_level: 8,
+            test_mode: false,
+            test_prefix: "[mcp-test]".to_owned(),
+        }
+    }
 
     /// Canal rápido para sembrar (props por defecto).
     fn ch(cid: u32, parent: Option<u32>, name: &str) -> Channel {
@@ -1584,7 +1627,9 @@ mod tests {
     #[tokio::test]
     async fn group_list_server_counts_only_assignable_groups() {
         let api = seeded();
-        let out = group_list_core(&api, GroupKindArg::Server).await.unwrap();
+        let out = group_list_core(&api, GroupKindArg::Server, true)
+            .await
+            .unwrap();
         assert_eq!(out.kind, GroupKindArg::Server);
         let sa = out
             .groups
@@ -1608,7 +1653,9 @@ mod tests {
     #[tokio::test]
     async fn group_list_channel_counts_assignments() {
         let api = seeded();
-        let out = group_list_core(&api, GroupKindArg::Channel).await.unwrap();
+        let out = group_list_core(&api, GroupKindArg::Channel, true)
+            .await
+            .unwrap();
         let admin = out
             .groups
             .iter()
@@ -1622,6 +1669,82 @@ mod tests {
         );
         let template = out.groups.iter().find(|g| g.id == 6).expect("plantilla");
         assert_eq!(template.member_count, None);
+    }
+
+    // ---- group_list sin conteos (default, ola 2) ----
+
+    /// Default (counts absent/false): UN comando de lista, SIN conteos —
+    /// member_count/perm_count vienen `None` para TODOS los grupos
+    /// (plantilla/query y normales por igual). Usa la api contable
+    /// compartida (`crate::tools::changes::counting::CountingApi`): cada
+    /// lectura de la api cuenta como su comando del cable.
+    #[tokio::test]
+    async fn group_list_default_sin_counts_es_un_solo_comando() {
+        let contador = CountingApi::new(GuardedApi::new(seeded(), guard_config()));
+        let out = group_list_core(&contador, GroupKindArg::Server, false)
+            .await
+            .unwrap();
+        assert_eq!(contador.total(), 1, "UNA lectura: {:?}", contador.nombres());
+        assert_eq!(contador.n("servergrouplist"), 1);
+        assert_eq!(
+            contador.n("permlist"),
+            0,
+            "sin conteos: 0 lecturas de permisos"
+        );
+        assert_eq!(
+            contador.n("servergroupclientlist"),
+            0,
+            "sin conteos: 0 lecturas de miembros"
+        );
+        assert!(
+            out.groups
+                .iter()
+                .all(|g| g.member_count.is_none() && g.perm_count.is_none()),
+            "ningún conteo: {:?}",
+            out.groups
+        );
+        assert_eq!(out.count, out.groups.len());
+
+        // kind=channel: igual (y SIN lectura de asignaciones).
+        let contador = CountingApi::new(GuardedApi::new(seeded(), guard_config()));
+        let out = group_list_core(&contador, GroupKindArg::Channel, false)
+            .await
+            .unwrap();
+        assert_eq!(contador.total(), 1, "sólo channelgrouplist");
+        assert_eq!(contador.n("channelgroupclientlist"), 0, "sin asignaciones");
+        assert!(
+            out.groups
+                .iter()
+                .all(|g| g.member_count.is_none() && g.perm_count.is_none())
+        );
+    }
+
+    /// counts=true: el comportamiento previo — 1 lista + 2 comandos por
+    /// grupo ASIGNABLE (miembros + permisos); plantilla/query siguen sin
+    /// conteo. El fixture siembra 4 normales (9/10/11 + [mcp-test] VIP=50)
+    /// → 1 + 2×4.
+    #[tokio::test]
+    async fn group_list_con_counts_cuesta_1_mas_2_por_grupo_asignable() {
+        let contador = CountingApi::new(GuardedApi::new(seeded(), guard_config()));
+        let out = group_list_core(&contador, GroupKindArg::Server, true)
+            .await
+            .unwrap();
+        assert_eq!(contador.n("servergrouplist"), 1, "una lista");
+        // Grupos ASIGNABLES (type 1) del fixture: 9, 10, 11 y 50.
+        let asignables = out.groups.iter().filter(|g| g.type_ == Some(1)).count();
+        assert_eq!(asignables, 4);
+        assert_eq!(
+            contador.n("servergroupclientlist"),
+            asignables,
+            "miembros por asignable"
+        );
+        assert_eq!(contador.n("permlist"), asignables, "permisos por asignable");
+        assert_eq!(
+            contador.total(),
+            1 + 2 * asignables,
+            "1 + 2×N comandos: {:?}",
+            contador.nombres()
+        );
     }
 
     // ---- group_members ----

@@ -29,17 +29,17 @@
    disconnect) añade ~2 llamadas por orden: es correcto pero suma turnos.
 4. La verificación pos-escritura (perm_list×N) es costumbre del modelo:
    en O2 son 5 llamadas de verificación (~6 s). Barata, pero son turnos.
-5. **Tokens de contexto real**: una pregunta trivial consumió 5.845 tokens
-   de entrada (las 41 tools) — el contexto fijo es ~6 K tokens (no los
-   ~28 K estimados por bytes en la ronda 1: el JSON tokeniza ~19 B/token).
+5. **Tokens de contexto: SIN MEDIR** (`tokens_in=0` en las 12 órdenes de
+   o-orders.tsv: el proveedor no reporta la entrada en ese modo; una sonda
+   aislada dio 5.845 pero no es verificable como contexto completo). La
+   referencia disponible sigue siendo la estimación por bytes (~28 K).
 6. Herramientas dominantes dentro del tiempo de tool: `group_list`
    (19 s, 87 cmds de descubrimiento) — optimizable (cache/omitir conteos).
 
 ## Implicación para los arreglos
 
-- La palanca D (recortar contexto) vale ~6 K tokens/turno, no ~28 K: el
-  ahorro proporcional del wall del modelo es menor de lo estimado, pero
-  sigue reduciendo latencia de primer token y coste.
+- La palanca D (recortar contexto): ahorro en tokens DESCONOCIDO (el
+  contexto real no se midió; ~28 K por bytes como referencia).
 - La palanca mayor del lado del modelo no es el contexto sino el NÚMERO de
   turnos y el nivel de razonamiento: instrucciones más cortas y flows
   guiados (menos pasos prescriptos) o batch de verificación.

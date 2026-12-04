@@ -64,11 +64,17 @@
 //! 3.1 ([`Snapshot::to_json`]); el `captured_at` del reloj no participa
 //! en nada de la ejecución.
 //!
-//! Fase 5 §A: el pre-snapshot del executor es SIEMPRE COMPLETO — los
-//! planes multi-paso (`snapshot_restore`/`template_apply`) necesitan todo
-//! el estado y NO se ven afectados por `BOT_EDICION_PRESNAPSHOT=minimal`
-//! (el flag sólo recorta las ops SIMPLES destructivas de la capa
-//! bot-edicion; tampoco aplica a `snapshot_create`).
+//! Fase 5 §A: el pre-snapshot del camino GENÉRICO ([`Executor::apply`],
+//! el que usan los planes multi-paso de `tools/changes.rs`) es SIEMPRE
+//! COMPLETO — esos planes necesitan todo el estado y NO se ven afectados
+//! por `BOT_EDICION_PRESNAPSHOT=minimal` (el flag sólo recorta las ops
+//! SIMPLES destructivas de la capa bot-edicion; tampoco aplica a
+//! `snapshot_create`).
+//!
+//! v2 T1: [`Executor::apply_scoped`] acepta el objetivo PARCIAL de un
+//! restore (`partial_scope`): su pre-snapshot es la REBANADA actual de ese
+//! objetivo ([`snapshot::capture_restore_slice`], 1-4 comandos) — el «undo
+//! del undo» sólo necesita esa rebanada. `None` = full (histórico).
 //!
 //! # Dry-run
 //!
@@ -100,7 +106,7 @@ use crate::guards::GuardedApi;
 use crate::model::{Channel, GroupKind, PermTarget};
 use crate::planner::{ChangePlan, PlanOp, PlanStep};
 use crate::resolve::{ChannelRef, GroupRef, ResolveError, resolve_channel, resolve_group};
-use crate::snapshot::{SnapshotSource, capture};
+use crate::snapshot::{Snapshot, SnapshotSource, capture, capture_restore_slice};
 
 // -------------------------------------------------------- reporte ----
 
@@ -197,13 +203,49 @@ impl<T: SnapshotSource> Executor<T> {
     /// escritura falla devuelve `Err` y el plan NO se toca. Un fallo en un
     /// paso NO es `Err`: devuelve `Ok(ApplyReport)` con `failed: Some`
     /// (ver «parada en el primer error» en la cabecera del módulo).
+    ///
+    /// Delega en [`Executor::apply_scoped`] con `partial_scope: None`:
+    /// pre-snapshot COMPLETO (histórico — el camino de `tools/changes.rs`
+    /// con `PendingOp::Plan` sigue entrando por aquí).
     pub async fn apply(
         &self,
         plan: &ChangePlan,
         snapshot_path: Option<&Path>,
     ) -> Result<ApplyReport, ApiError> {
+        self.apply_scoped(plan, snapshot_path, None).await
+    }
+
+    /// EN: apply with a SCOPED pre-snapshot (performance plan v2, T1).
+    /// `partial_scope: None` = the WHOLE server ([`capture`], the historical
+    /// behavior — identical to [`Executor::apply`]). `Some(partial)` = the
+    /// PARTIAL target of a restore: the pre-snapshot captures ONLY the
+    /// current state of the slice that target references
+    /// ([`capture_restore_slice`]) — the "undo of the undo" needs just that
+    /// slice (a full capture here was the second ~470-command bottleneck
+    /// that made a partial restore cost ~234 s). A snapshot that is NOT
+    /// partial is API misuse: fail-safe to the full capture with a note in
+    /// the log. Everything else (guards, step order, stop-on-first-error)
+    /// is EXACTLY [`Executor::apply`].
+    /// ES: aplica con un pre-snapshot DE REBANADA (plan de rendimiento v2,
+    /// T1). `partial_scope: None` = el servidor ENTERO ([`capture`], el
+    /// comportamiento histórico — idéntico a [`Executor::apply`]).
+    /// `Some(partial)` = el objetivo PARCIAL de un restore: el pre-snapshot
+    /// captura SOLO el estado actual de la rebanada que ese objetivo
+    /// referencia ([`capture_restore_slice`]) — el «undo del undo» sólo
+    /// necesita esa rebanada (la captura completa aquí era el SEGUNDO
+    /// cuello de botella de ~470 comandos que hacía costar ~234 s el
+    /// restore de un parcial). Un snapshot que NO sea parcial es MISUSE de
+    /// la API: fail-safe a la captura completa con nota en el log. TODO lo
+    /// demás (guards, orden de pasos, parada en el primer error) es
+    /// EXACTAMENTE [`Executor::apply`].
+    pub async fn apply_scoped(
+        &self,
+        plan: &ChangePlan,
+        snapshot_path: Option<&Path>,
+        partial_scope: Option<&Snapshot>,
+    ) -> Result<ApplyReport, ApiError> {
         let pre_snapshot = match snapshot_path {
-            Some(path) => Some(self.write_pre_snapshot(path).await?),
+            Some(path) => Some(self.write_pre_snapshot(path, partial_scope).await?),
             None => None,
         };
         self.run(plan, true, pre_snapshot).await
@@ -695,12 +737,32 @@ impl<T: SnapshotSource> Executor<T> {
     /// ATÓMICA (tmp + rename). Cualquier fallo sube como `Err`: el plan no
     /// se aplica sin su backup.
     ///
-    /// Fase 5 §A: SIEMPRE una captura COMPLETA (`capture`) — el executor
-    /// sólo ejecuta planes multi-paso (restore/plantilla), que necesitan
-    /// todo el estado; el modo parcial de `BOT_EDICION_PRESNAPSHOT` no
-    /// aplica aquí.
-    async fn write_pre_snapshot(&self, path: &Path) -> Result<PathBuf, ApiError> {
-        let snap = capture(&*self.inner).await?;
+    /// Fase 5 §A / v2 T1: `partial_scope: None` = captura COMPLETA
+    /// ([`capture`], el camino histórico de los planes multi-paso);
+    /// `Some(partial)` = la REBANADA actual del objetivo parcial
+    /// ([`capture_restore_slice`]). Un snapshot no-parcial aquí es misuse:
+    /// fail-safe a full con la nota en el log (nunca captura menos de lo
+    /// pedido por sorpresa).
+    async fn write_pre_snapshot(
+        &self,
+        path: &Path,
+        partial_scope: Option<&Snapshot>,
+    ) -> Result<PathBuf, ApiError> {
+        let snap = match partial_scope {
+            None => capture(&*self.inner).await?,
+            Some(partial) if partial.is_partial() => {
+                capture_restore_slice(&*self.inner, partial).await?
+            }
+            Some(not_partial) => {
+                tracing::warn!(
+                    scope = not_partial.scope.as_deref().unwrap_or(""),
+                    "apply_scoped: partial_scope is NOT a partial snapshot; falling back to a \
+                     FULL pre-snapshot / el scope NO es un snapshot parcial: se cae a \
+                     pre-snapshot COMPLETO"
+                );
+                capture(&*self.inner).await?
+            }
+        };
         let json = snap.to_json().expect("Snapshot siempre serializa");
         atomic_write(path, json.as_bytes()).map_err(|e| {
             ApiError::InvalidInput(format!(
@@ -858,11 +920,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::ServerApi;
     use crate::fake::FakeServer;
     use crate::guards::GuardConfig;
-    use crate::model::{Channel, ChannelProps, ClientRef, PermEntry, PermValue};
-    use crate::snapshot::Snapshot;
+    use crate::model::{Channel, ChannelProps, ClientRef, Group, PermEntry, PermValue};
+    use crate::snapshot::{CaptureScope, capture_scoped};
 
     // ---- claves del plan rico ----
     const GRP: &str = "[mcp-test] 34 exec VIP";
@@ -1737,5 +1798,175 @@ mod tests {
             .expect("moved");
         assert_eq!(ch.parent, Some(10));
         assert_eq!(ch.order, None, "sin order: el cid 13 no era hermano");
+    }
+
+    // ---- v2 T1: apply_scoped (pre-snapshot de rebanada) ----
+
+    /// `apply_scoped` con `None` ES `apply`: mismo reporte (pasos aplicados,
+    /// ids creados) y mismo pre-snapshot FULL (scope ausente) — el camino de
+    /// `tools/changes.rs` (`PendingOp::Plan`) no cambia en nada.
+    #[tokio::test]
+    async fn apply_scoped_none_es_apply_con_pre_snapshot_full() {
+        // Dos fakes IDÉNTICOS (mismo seed + bob) y el plan rico entero.
+        let mk = || {
+            let s = FakeServer::new();
+            s.add_client(bob());
+            s
+        };
+        let dir_a = temp_dir("scoped-none-a");
+        let dir_b = temp_dir("scoped-none-b");
+        let path_a = dir_a.join("pre.json");
+        let path_b = dir_b.join("pre.json");
+
+        let report_apply = exec(&mk())
+            .apply(&rich_plan(), Some(&path_a))
+            .await
+            .expect("apply");
+        let report_scoped = exec(&mk())
+            .apply_scoped(&rich_plan(), Some(&path_b), None)
+            .await
+            .expect("apply_scoped None");
+
+        // Mismo reporte salvo la RUTA del pre-snapshot (directorios
+        // distintos): pasos, ids creados y fallos idénticos.
+        assert_eq!(report_apply.applied, report_scoped.applied);
+        assert_eq!(report_apply.failed, report_scoped.failed);
+        assert_eq!(report_apply.pending, report_scoped.pending);
+        assert_eq!(report_apply.warnings, report_scoped.warnings);
+        assert!(report_scoped.failed.is_none(), "{:?}", report_scoped.failed);
+
+        // Mismo pre-snapshot FULL: capturas completas del ANTES (scope
+        // ausente en AMBAS, mismas secciones, reloj normalizado).
+        let load = |path: &Path| {
+            let mut snap =
+                Snapshot::from_json(&std::fs::read_to_string(path).expect("leer el pre-snapshot"))
+                    .expect("parsear el pre-snapshot");
+            snap.captured_at = 0;
+            snap
+        };
+        let (pre_a, pre_b) = (load(&path_a), load(&path_b));
+        assert_eq!(pre_a, pre_b, "idéntico contenido full");
+        assert_eq!(pre_a.scope, None, "apply: sin scope (histórico)");
+        assert_eq!(pre_b.scope, None, "apply_scoped None: sin scope");
+        assert!(!pre_a.channels.is_empty(), "captura COMPLETA");
+
+        std::fs::remove_dir_all(&dir_a).ok();
+        std::fs::remove_dir_all(&dir_b).ok();
+    }
+
+    /// `apply_scoped` con el objetivo PARCIAL de un restore: el pre-snapshot
+    /// del executor es la REBANADA (scope del parcial, secciones masivas
+    /// VACÍAS) y el plan se ejecuta igual (la membresía quitada vuelve).
+    #[tokio::test]
+    async fn apply_scoped_parcial_pre_snapshot_de_rebanada_y_ejecuta_igual() {
+        // Grupo no protegido (el 9 sí) con miembro y permiso; canal ajeno
+        // con permisos para probar que NADA más se toca.
+        let s = FakeServer::new();
+        s.add_group(Group {
+            kind: GroupKind::Server,
+            id: 20,
+            name: GRP.into(),
+            type_: Some(1),
+        });
+        s.add_client(ClientRef {
+            cldbid: 2,
+            clid: Some(2),
+            nickname: "Alicia".into(),
+            uid: None,
+            server_groups: vec![20],
+            channel_group: None,
+            channel: Some(1),
+        });
+        s.set_perms(
+            PermTarget::ServerGroup { sgid: 20 },
+            vec![pi("i_client_talk_power", 25)],
+        );
+        s.add_channel(Channel {
+            cid: 30,
+            parent: None,
+            order: None,
+            name: "[mcp-test] 34 exec ajeno".into(),
+            props: permanent(),
+        });
+        s.set_perms(
+            PermTarget::Channel { cid: 30 },
+            vec![pi("i_channel_needed_talk_power", 10)],
+        );
+
+        // El objetivo PARCIAL (pre-op) y la op: quitar a Alicia del grupo.
+        let partial = capture_scoped(
+            &s,
+            &CaptureScope::GroupRemoveClient {
+                sgid: 20,
+                name: GRP.to_owned(),
+            },
+        )
+        .await
+        .expect("parcial");
+        let mut baseline = capture(&s).await.expect("baseline full");
+        baseline.captured_at = 0;
+        exec(&s)
+            .admin
+            .set_server_group_member(20, 2, false)
+            .await
+            .expect("quitar a Alicia");
+
+        // El plan del restore del parcial (add_group_member), hecho a mano
+        // como saldría de snapshot_restore_core.
+        let plan = hand_plan(vec![step(
+            0,
+            PlanOp::AddGroupMember {
+                sgid_name: GRP.into(),
+                cldbid: 2,
+                nickname: "Alicia".into(),
+            },
+            &format!("server group '{GRP}' member cldbid 2 'Alicia'"),
+        )]);
+
+        let dir = temp_dir("scoped-partial");
+        let path = dir.join("pre.json");
+        let report = exec(&s)
+            .apply_scoped(&plan, Some(&path), Some(&partial))
+            .await
+            .expect("apply_scoped");
+        assert!(report.failed.is_none(), "{:?}", report.failed);
+        assert_eq!(report.applied.len(), 1);
+        assert_eq!(report.pre_snapshot.as_deref(), Some(path.as_path()));
+
+        // Alicia vuelve al grupo…
+        let groups = s
+            .server_groups_by_client(2)
+            .await
+            .expect("grupos de Alicia");
+        assert!(groups.contains(&20), "membresía restaurada: {groups:?}");
+
+        // …y el pre-snapshot del executor ES la rebanada: scope del parcial,
+        // UN grupo, secciones masivas VACÍAS (pesa la rebanada, no el server).
+        let mut pre = Snapshot::from_json(&std::fs::read_to_string(&path).expect("leer pre"))
+            .expect("parsear pre");
+        pre.captured_at = 0;
+        assert_eq!(
+            pre.scope.as_deref(),
+            Some("minimal:group_remove_client"),
+            "el pre-snapshot tiene forma de parcial"
+        );
+        assert_eq!(pre.server_groups.len(), 1, "sólo el grupo de la rebanada");
+        assert!(
+            pre.server_groups[0].members.iter().all(|m| m.cldbid != 2),
+            "el pre-snapshot es del ANTES del restore (Alicia fuera)"
+        );
+        assert!(pre.channels.is_empty(), "rebanada: sin canales");
+        assert!(pre.channel_groups.is_empty());
+        assert!(pre.assignments.is_empty());
+        assert!(pre.client_perms.is_empty());
+        assert!(pre.channel_client_perms.is_empty());
+
+        // …y NADA más cambió: la captura post-restore ES la baseline (salvo
+        // el reloj) — patrón del test end-to-end del commit 7265600.
+        let mut after = capture(&s).await.expect("post-restore full");
+        after.captured_at = 0;
+        assert_eq!(baseline, after, "sólo la rebanada se restauró");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

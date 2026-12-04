@@ -3,7 +3,8 @@
 //! [`BedConnection`] envuelve UNA [`tsclientlib::Connection`] en una tarea
 //! tokio (decisión D8): todos los comandos pasan por una cola y se ejecutan
 //! EN SERIE a través de un [`RateLimiter`] (token bucket, 4 cmd/s por
-//! defecto, se reduce a la mitad ante flood).
+//! defecto, se reduce a la mitad ante flood; un flood BAN —error id
+//! 3331— además PAUSA el limiter [`BAN_PENALTY`]).
 //!
 //! # Veredicto canónico: la línea `error` cruda
 //!
@@ -1062,8 +1063,10 @@ impl BedConnection {
     /// * Conexión caída o reconectando → [`TsError::Disconnected`]: el
     ///   llamador reintenta cuando `state()` vuelva a `Connected`.
     /// * Si el error parece flood (msg/extra_msg contiene "flood"), el rate
-    ///   limiter se reduce a la mitad automáticamente; también se puede
-    ///   avisar a mano con [`note_flood`](BedConnection::note_flood).
+    ///   limiter se reduce a la mitad automáticamente; si además es flood
+    ///   BAN (id tipado 3331), el limiter se PAUSA [`BAN_PENALTY`]: durante
+    ///   la ventana del ban todo comando falla y solo cabe esperar. También
+    ///   se puede avisar a mano con [`note_flood`](BedConnection::note_flood).
     /// * Volumen acotado (hallazgo 3): más de [`EXEC_MAX_LINES`] líneas o
     ///   [`EXEC_MAX_BYTES`] bytes recogidos → fallo claro de `Command`
     ///   (id 0) SIN tirar la conexión.
@@ -1453,14 +1456,10 @@ impl Actor {
                     codes = ?codes,
                     "línea error tardía de otro comando (descartada)"
                 );
-                if error_line_is_flood(&parsed) {
-                    self.flood_noted();
-                }
+                self.note_error_flood(&parsed);
                 return None;
             }
-            if error_line_is_flood(&parsed) {
-                self.flood_noted();
-            }
+            self.note_error_flood(&parsed);
             return Some(verdict_from(&parsed));
         }
         // Respuesta de un comando de quema de época (hallazgo 7): descartada
@@ -1478,12 +1477,11 @@ impl Actor {
 
     /// Canal lateral de una línea `error` que NO es veredicto (hallazgo 1):
     /// llega en idle o durante un exec sin correlación. Mitiga flood si el
-    /// texto lo delata y cuenta las "desnudas" (sin return_code en ninguna
-    /// parte: servidor hostil o desincronizado; jamás cierran una espera).
+    /// texto lo delata (o el id 3331 lo tipa como BAN) y cuenta las
+    /// "desnudas" (sin return_code en ninguna parte: servidor hostil o
+    /// desincronizado; jamás cierran una espera).
     fn error_line_side_channel(&mut self, parsed: &ParsedCommand) {
-        if error_line_is_flood(parsed) {
-            self.flood_noted();
-        }
+        self.note_error_flood(parsed);
         if error_line_codes(parsed).is_empty() {
             self.bare_error_lines = self.bare_error_lines.saturating_add(1);
             self.stats
@@ -1721,6 +1719,37 @@ impl Actor {
         debug!(
             rate = self.limiter.current_rate(),
             "flood: rate reducido a la mitad"
+        );
+    }
+
+    /// Clasifica y mitiga el flood que delata una línea `error`: flood BAN
+    /// tipado por id ([`error_line_is_flood_ban`], error 3331) → pausa
+    /// [`BAN_PENALTY`]; flood "normal" delatado por texto → solo la mitad
+    /// de rate. El id manda sobre el texto: `id=3331 msg=flood ban` es BAN
+    /// aunque el texto también lo diga.
+    fn note_error_flood(&mut self, parsed: &ParsedCommand) {
+        if error_line_is_flood_ban(parsed) {
+            self.flood_noted_ban();
+        } else if error_line_is_flood(parsed) {
+            self.flood_noted();
+        }
+    }
+
+    /// Mitigación de flood BAN (error id 3331; compartida por el veredicto,
+    /// la línea tardía y el canal lateral): la mitad de rate y el cubo
+    /// vacío de [`Actor::flood_noted`] NO bastan — durante la ventana del
+    /// ban TODO comando responde 3331, así que el limiter además queda EN
+    /// PAUSA hasta `ahora + BAN_PENALTY` (enviar antes solo acumula errores
+    /// y puede alargar el castigo del servidor). Publica floods/rate en
+    /// `stats` igual que la mitad simple.
+    fn flood_noted_ban(&mut self) {
+        self.limiter.notify_flood_ban();
+        self.stats.floods.fetch_add(1, Ordering::Relaxed);
+        self.stats.note_rate(self.limiter.current_rate());
+        debug!(
+            rate = self.limiter.current_rate(),
+            pause = ?self.limiter.ban_wait(),
+            "flood BAN (3331): rate a la mitad + limiter en pausa hasta vencer la ventana del ban"
         );
     }
 
@@ -1990,7 +2019,8 @@ fn is_epoch_burn_line(parsed: &ParsedCommand, burned: &[u16]) -> bool {
 
 /// ¿La línea `error` parece un error de flood? Los ids de flood de TeaSpeak
 /// SA no están tipados en el fork: la heurística es el texto (msg/extra_msg
-/// contiene "flood", sin distinguir mayúsculas). [`BedConnection::note_flood`]
+/// contiene "flood", sin distinguir mayúsculas). La excepción tipada es el
+/// flood BAN ([`error_line_is_flood_ban`], por id). [`BedConnection::note_flood`]
 /// cubre los casos que el texto no delate.
 fn error_line_is_flood(error_cmd: &ParsedCommand) -> bool {
     error_cmd.parts.iter().any(|part| {
@@ -1999,6 +2029,38 @@ fn error_line_is_flood(error_cmd: &ParsedCommand) -> bool {
                 .is_some_and(|value| value.to_ascii_lowercase().contains("flood"))
         })
     })
+}
+
+/// `id` numérico de una línea `error`, buscado en CUALQUIERA de sus partes
+/// (el patrón de [`error_line_codes`] y de [`verdict_from`]: las partes
+/// `|`-separadas llevan cada una su id).
+fn error_line_id(error_cmd: &ParsedCommand) -> Option<u32> {
+    error_cmd
+        .parts
+        .iter()
+        .find_map(|p| p.get("id").and_then(|v| v.parse::<u32>().ok()))
+}
+
+/// Id de error TeaSpeak/TS3 del flood BAN (0x0d03, `flood ban`): el
+/// antiflood del servidor baneó esta IP y durante SU ventana (duración que
+/// fija el servidor, no anunciada por protocolo) TODOS los comandos fallan
+/// con este id. Es la razón de la pausa [`BAN_PENALTY`] del limiter.
+const FLOOD_BAN_ERROR_ID: u32 = 3331;
+
+/// ¿La línea `error` es un flood BAN? Id tipado [`FLOOD_BAN_ERROR_ID`]
+/// (3331): a diferencia del flood "normal" (el servidor pide frenar y
+/// basta bajar el rate), el ban CUELA todo comando hasta vencer su ventana
+/// — hay que PAUSAR el limiter, no solo espaciar (evidencia en vivo,
+/// docs/perf/report-v2.md §3.4: con el rate ya a la mitad, todo comando
+/// siguió fallando con 3331). Variantes contiguas del protocolo, NO tratadas
+/// aquí:
+/// * 3329 (`connect_failed_banned`): el mismo ban visto en la CONEXIÓN
+///   ("connection failed, you are banned") — llega en el handshake, nunca
+///   por `exec`; lo cubre el backoff de reconexión, no el limiter.
+/// * 3330 (`rename_failed_banned`): "rename failed" — comparte bloque de
+///   ids pero NO es antiflood (rechaza un rename por nombre baneado).
+fn error_line_is_flood_ban(error_cmd: &ParsedCommand) -> bool {
+    error_line_id(error_cmd) == Some(FLOOD_BAN_ERROR_ID)
 }
 
 /// Hardware id único por intento de conexión.
@@ -2039,6 +2101,9 @@ fn fnv64(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Solo los tests de BAN usan la constante; la lib la enlaza por
+    // intra-doc ([`BAN_PENALTY`]) sin importarla.
+    use crate::ratelimit::BAN_PENALTY;
 
     fn test_params() -> ConnectParams {
         ConnectParams::new("teaspeak:9987", "[mcp-test] unit", Identity::create())
@@ -2435,7 +2500,9 @@ mod tests {
         let mut actor = test_actor();
         let mut lines: Vec<ExecLine> = Vec::new();
         assert_eq!(actor.limiter.current_rate(), 4.0);
-        // Heurística: el msg contiene "flood" (ids de flood desconocidos).
+        // El id tipado 3331 (flood ban) además PAUSA el limiter (ver
+        // verdict_flood_ban_mitiga_y_deja_el_limiter_en_pausa); aquí solo
+        // se mira el rate.
         let line = parse_command("error id=3331 msg=flood\\sban return_code=2").unwrap();
         let err = actor
             .exec_raw_line(line, MessageHandle(2), &mut lines)
@@ -2456,6 +2523,69 @@ mod tests {
             .expect("cierra la espera")
             .expect_err("521 es error");
         assert_eq!(actor.limiter.current_rate(), 1.0, "piso de 1/s");
+    }
+
+    #[test]
+    fn error_line_is_flood_ban_distingue_el_id() {
+        // Id tipado 3331 → ban, haya o no texto de flood: el id manda.
+        let ban = parse_command("error id=3331 msg=flood\\sban return_code=2").unwrap();
+        assert!(error_line_is_flood_ban(&ban));
+        let silencioso = parse_command("error id=3331 msg=mystery return_code=2").unwrap();
+        assert!(
+            error_line_is_flood_ban(&silencioso),
+            "el id basta para tipar el BAN"
+        );
+        // Familia contigua pero NO flood ban por exec: 3329 =
+        // connect_failed_banned (solo en el handshake; lo cubre el backoff
+        // de reconexión) y 3330 = rename_failed_banned (rename rechazado,
+        // no antiflood). El flood textual 524 tampoco es ban.
+        for line in [
+            "error id=3329 msg=connection\\sfailed\\syou\\sare\\sbanned return_code=1",
+            "error id=3330 msg=rename\\sfailed return_code=1",
+            "error id=524 msg=client\\sis\\sflooding return_code=1",
+        ] {
+            let parsed = parse_command(line).unwrap();
+            assert!(!error_line_is_flood_ban(&parsed), "{line}");
+        }
+    }
+
+    #[test]
+    fn verdict_flood_ban_mitiga_y_deja_el_limiter_en_pausa() {
+        let mut actor = test_actor();
+        let mut lines: Vec<ExecLine> = Vec::new();
+        assert_eq!(actor.limiter.current_rate(), 4.0);
+        let line = parse_command("error id=3331 msg=flood\\sban return_code=2").unwrap();
+        let err = actor
+            .exec_raw_line(line, MessageHandle(2), &mut lines)
+            .expect("cierra la espera")
+            .expect_err("3331 es error");
+        assert!(matches!(err, TsError::Command { id: 3331, .. }));
+        // Mitigación publicada en stats, igual que la mitad simple…
+        let stats = ConnStats::from_shared(&actor.stats);
+        assert_eq!(stats.current_rate, 2.0);
+        assert_eq!(stats.floods, 1);
+        // …y ADEMÁS la pausa: la ventana del ban queda activa ~BAN_PENALTY
+        // (tiempo real con cotas amplias: el aviso acaba de anclarse).
+        let wait = actor
+            .limiter
+            .ban_wait()
+            .expect("el ban deja la ventana activa");
+        assert!(wait <= BAN_PENALTY, "acaba de anclarse: {wait:?}");
+        assert!(
+            wait > Duration::from_secs(55),
+            "queda ~60 s de ventana: {wait:?}"
+        );
+
+        // El flood textual SIN ban (524) sigue siendo la mitad simple: sin
+        // ventana de pausa.
+        let mut actor = test_actor();
+        let line = parse_command("error id=524 msg=client\\sis\\sflooding return_code=3").unwrap();
+        let _ = actor
+            .exec_raw_line(line, MessageHandle(3), &mut lines)
+            .expect("cierra la espera")
+            .expect_err("524 es error");
+        assert_eq!(actor.limiter.current_rate(), 2.0);
+        assert!(actor.limiter.ban_wait().is_none(), "sin ban no hay pausa");
     }
 
     #[test]
@@ -2665,10 +2795,15 @@ mod tests {
             "error id=0 msg=ok return_code=9".to_owned(),
         ));
         assert_eq!(actor.bare_error_lines, 2);
-        // Flood textual en idle: mitiga el rate.
+        // Flood BAN (id tipado 3331) en idle: mitiga el rate Y deja el
+        // limiter en pausa (ventana del ban activa).
         assert_eq!(actor.limiter.current_rate(), 4.0);
         actor.handle_idle_event(StreamItem::RawCommand("error id=3331 msg=flood".to_owned()));
         assert_eq!(actor.limiter.current_rate(), 2.0);
+        assert!(
+            actor.limiter.ban_wait().is_some(),
+            "el ban (3331) deja la ventana del limiter activa"
+        );
     }
 
     // ---- Snapshot del Book (tarea 2.2) ----

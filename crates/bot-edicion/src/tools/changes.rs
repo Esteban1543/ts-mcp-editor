@@ -38,7 +38,11 @@
 //!    si un guard bloquea ([`bed_conn::error::TsError::Blocked`]) NADA
 //!    llegó al servidor (los guards son pre-flight) y el pre-snapshot
 //!    recién escrito se RETIRA: error visible, estado intacto, sin
-//!    snapshot;
+//!    snapshot. EXCEPCIÓN `token_delete` (hallazgo de fidelidad §1.5 de
+//!    `docs/perf/v2/fidelidad.md`): los snapshots NO capturan privilege
+//!    keys — el fichero no protegería nada y la nota mentiría — así que NO
+//!    se escribe pre-snapshot NINGUNO (`auto_snapshot` = `null`) y la nota
+//!    ([`EXECUTED_NOTE_TOKEN_DELETE`]) avisa de que la op es IRREVERSIBLE;
 //! 6. audita ok/fail (`AuditLog` de bed-core, que redacta tokens/
 //!    contraseñas por tipo);
 //! 7. devuelve `{preview, executed, result, auto_snapshot, note}`.
@@ -87,7 +91,7 @@ use bed_core::audit::{AuditEvent, AuditOutcome, now_unix};
 use bed_core::catalog::{Catalog, CatalogView};
 use bed_core::executor::Executor;
 use bed_core::guards::GuardedApi;
-use bed_core::model::{Channel, ChannelProps, GroupKind, PermEntry, PermTarget, PermValue};
+use bed_core::model::{Channel, ChannelProps, Group, GroupKind, PermEntry, PermTarget, PermValue};
 use bed_core::planner::ChangePlan;
 use bed_core::resolve::{
     ChannelRef, ClientLookup, GroupRef, ResolveError, resolve_channel, resolve_client,
@@ -125,6 +129,30 @@ pub(crate) const DRY_RUN_NOTE: &str = "DRY-RUN: NOTHING was executed and NO snap
      execute for real. / Español: DRY-RUN: no se ejecutó nada ni se escribió snapshot; \
      'preview' muestra lo que haría la operación. Llama de nuevo con dry_run=false para \
      ejecutarla de verdad.";
+
+/// Nota bilingüe cuando `token_delete` SE ejecutó (hallazgo de fidelidad
+/// §1.5): la op es IRREVERSIBLE — los snapshots NO capturan privilege keys
+/// (no se escribe pre-snapshot: `auto_snapshot` es `null`) y el VALOR de la
+/// key lo genera el servidor (`token_create` acuña una key NUEVA con OTRO
+/// valor; la borrada no se puede recrear). NO hay camino de vuelta.
+pub(crate) const EXECUTED_NOTE_TOKEN_DELETE: &str = "DESTRUCTIVE operation EXECUTED \
+     immediately and IRREVERSIBLE: privilege keys are NOT captured by snapshots (no \
+     pre-snapshot was written; 'auto_snapshot' is null) and the token VALUE is \
+     server-generated — token_create can only mint a NEW key with a DIFFERENT value, \
+     the deleted one cannot be recreated. There is NO way back. / Español: operación \
+     DESTRUCTIVA ejecutada YA e IRREVERSIBLE: los snapshots NO capturan privilege \
+     keys (no se escribió pre-snapshot; 'auto_snapshot' es null) y el VALOR de la \
+     key lo genera el servidor — token_create sólo puede acuñar una key NUEVA con \
+     OTRO valor; la borrada no se puede recrear. NO hay camino de vuelta.";
+
+/// Advertencia específica de `token_delete` (preview y campo `warning` de la
+/// salida): la key no se puede recuperar.
+pub(crate) const TOKEN_DELETE_WARNING: &str = "IRREVERSIBLE: deleting a privilege key \
+     cannot be undone — snapshots do NOT capture keys and the token value is \
+     server-generated (a new token_create mints a DIFFERENT value). / Español: \
+     IRREVERSIBLE: borrar una privilege key no se puede deshacer — los snapshots NO \
+     capturan keys y el valor del token lo genera el servidor (un token_create nuevo \
+     acuña OTRO valor).";
 
 // ---------------------------------------------------------------------------
 // PendingOp: la operación resuelta completa
@@ -186,12 +214,19 @@ impl PendingOp {
     /// reports [`CaptureScope::Full`] — the bed-core [`Executor`] always
     /// captures FULL for restore/template plans and never reaches
     /// `write_auto_snapshot` (dispatched earlier in [`execute_op`]).
+    /// `TokenDelete` maps to [`CaptureScope::TokenDelete`] but NEVER
+    /// reaches `write_auto_snapshot` (skipped there: snapshots do not
+    /// capture privilege keys, so no pre-snapshot is written at all).
     /// ES: la rebanada de pre-snapshot de esta op (plan de rendimiento
     /// Fase 5 §A): lo que captura `write_auto_snapshot` con
     /// `BOT_EDICION_PRESNAPSHOT=minimal`. La variante multi-paso `Plan`
     /// devuelve [`CaptureScope::Full`] — el [`Executor`] de bed-core
     /// captura SIEMPRE full para restore/plantillas y jamás llega a
     /// `write_auto_snapshot` (se despacha antes en [`execute_op`]).
+    /// `TokenDelete` mapea a [`CaptureScope::TokenDelete`] pero JAMÁS
+    /// llega a `write_auto_snapshot` (se salta allí: los snapshots no
+    /// capturan privilege keys, así que no se escribe pre-snapshot
+    /// alguno).
     pub fn capture_scope(&self) -> CaptureScope {
         match self {
             PendingOp::ChannelDelete { cid, .. } => CaptureScope::ChannelDelete { cid: *cid },
@@ -335,6 +370,18 @@ async fn write_auto_snapshot(
         .unwrap_or_default())
 }
 
+/// Nota de ejecución según la op: la general ([`EXECUTED_NOTE`], con el
+/// pre-snapshot como camino de vuelta) para todas, salvo `token_delete`
+/// ([`EXECUTED_NOTE_TOKEN_DELETE`]: IRREVERSIBLE, sin pre-snapshot —
+/// hallazgo de fidelidad §1.5).
+fn executed_note_for(op: &PendingOp) -> &'static str {
+    if matches!(op, PendingOp::TokenDelete { .. }) {
+        EXECUTED_NOTE_TOKEN_DELETE
+    } else {
+        EXECUTED_NOTE
+    }
+}
+
 /// Ejecuta un [`PendingOp`] contra la API guardada (G1–G5 deciden),
 /// escribiendo ANTES el pre-snapshot automático (la red de seguridad que
 /// sustituye a los tokens de confirmación).
@@ -350,6 +397,11 @@ async fn write_auto_snapshot(
 ///   estado intacto, sin fichero. Cualquier OTRO error CONSERVA el
 ///   fichero: un lote de permisos a medias es posible y el pre-snapshot
 ///   es el camino de vuelta.
+/// * [`PendingOp::TokenDelete`]: SIN pre-snapshot (hallazgo de fidelidad
+///   §1.5: los snapshots no capturan privilege keys — el fichero no
+///   protegería nada). La op es IRREVERSIBLE y la nota de la salida
+///   ([`EXECUTED_NOTE_TOKEN_DELETE`]) lo dice; en el brazo Blocked no hay
+///   fichero que retirar y el flujo sigue coherente.
 pub async fn execute_op<T: SnapshotSource + Clone>(
     api: &GuardedApi<T>,
     op: &PendingOp,
@@ -360,8 +412,14 @@ pub async fn execute_op<T: SnapshotSource + Clone>(
         return execute_plan_op(api, plan, snapshots_dir).await;
     }
 
-    // Ops simples: pre-snapshot aquí + UNA llamada guardada.
-    let auto_snapshot = write_auto_snapshot(api, op, snapshots_dir).await?;
+    // Ops simples: pre-snapshot aquí + UNA llamada guardada. TokenDelete
+    // no captura NADA (los snapshots no tienen sección de privilege keys:
+    // escribir el fichero sería prometer un restore que no existe).
+    let auto_snapshot = if matches!(op, PendingOp::TokenDelete { .. }) {
+        None
+    } else {
+        Some(write_auto_snapshot(api, op, snapshots_dir).await?)
+    };
     let executed: Result<Value, ApiError> = match op {
         PendingOp::ChannelDelete { cid, name, force } => api
             .delete_channel(*cid, *force)
@@ -417,13 +475,15 @@ pub async fn execute_op<T: SnapshotSource + Clone>(
     match executed {
         Ok(result) => Ok(OpExecution {
             result,
-            auto_snapshot: Some(auto_snapshot),
+            auto_snapshot,
         }),
         Err(error @ ApiError::Server(TsError::Blocked { .. })) => {
             // Guard pre-flight: NADA llegó al servidor → retirar el
             // pre-snapshot (best-effort; sin efectos no hay nada que
-            // respaldar).
-            let _ = std::fs::remove_file(snapshots_dir.join(&auto_snapshot));
+            // respaldar). TokenDelete no escribió fichero: nada que retirar.
+            if let Some(name) = &auto_snapshot {
+                let _ = std::fs::remove_file(snapshots_dir.join(name));
+            }
             Err(error)
         }
         // Otro error: el fichero se CONSERVA (posible estado parcial de un
@@ -1275,6 +1335,22 @@ impl JsonSchema for PermSetArgs {
     }
 }
 
+/// Una fila del ESTADO resultante del destino de permisos (tras aplicar):
+/// lo que ya tenía el destino (menos lo escrito) más las entradas de esta
+/// llamada — la misma forma que expone `perm_list` sin enriquecimiento del
+/// catálogo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PermStateRow {
+    /// Nombre del permiso (permsid).
+    pub name: String,
+    /// Valor crudo (bool → 0/1).
+    pub value: i64,
+    /// ¿Negado?
+    pub negated: bool,
+    /// ¿Skip (ignora herencia)?
+    pub skip: bool,
+}
+
 /// Salida de `perm_set` (ejecución directa, sin umbral).
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PermSetOutput {
@@ -1282,6 +1358,15 @@ pub struct PermSetOutput {
     pub target: PermTargetSummary,
     /// Entradas aplicadas.
     pub applied: usize,
+    /// EN: resulting permission state of the target AFTER applying — the
+    /// pre-write read merged with the written entries (upsert by name; NO
+    /// post-read: the write is the source of truth). Verify with THIS, not
+    /// with extra perm_list calls.
+    /// ES: estado resultante de los permisos del destino TRAS aplicar — la
+    /// lectura previa a la escritura fusionada con lo escrito (upsert por
+    /// nombre; SIN lectura posterior: la escritura es la fuente de verdad).
+    /// Verifica con ESTO, no con llamadas extra a perm_list.
+    pub perms: Vec<PermStateRow>,
 }
 
 /// `perm_remove`.
@@ -1413,8 +1498,9 @@ pub struct TokenCreateOutput {
 pub struct TokenDeleteArgs {
     /// Valor EXACTO de la privilege key a borrar.
     pub token: String,
-    /// `true` = sólo el preview: NADA se ejecuta ni se escribe snapshot
-    /// (por defecto `false`: se ejecuta YA, con pre-snapshot automático).
+    /// `true` = sólo el preview: NADA se ejecuta (por defecto `false`: se
+    /// ejecuta YA). ESTA op NO escribe pre-snapshot: los snapshots no
+    /// capturan privilege keys y la op es IRREVERSIBLE.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1577,20 +1663,132 @@ fn channel_path(channels: &[Channel], cid: u32) -> String {
     parts.join("/")
 }
 
+/// Resolución de grupos con UNA lectura de lista por kind y por LLAMADA
+/// (ola 2 de rendimiento): `servergrouplist`/`channelgrouplist` se leen la
+/// PRIMERA vez que se necesitan y se reusan para TODAS las entradas de la
+/// misma llamada de `perm_set`/`perm_set_multi` (antes: una lectura por
+/// entrada). La lógica de emparejamiento replica EXACTAMENTE
+/// `bed_core::resolve::resolve_group` (Id existe / Name exacto
+/// normalizado, NotFound con hint y Ambiguous con candidatos ordenados) y
+/// reutiliza [`GroupRef`]/[`ResolveError`], así que el error visible no
+/// cambia (las etiquetas `what` reflejan las de resolve.rs).
+#[derive(Debug, Default)]
+pub(crate) struct GroupResolver {
+    server: Option<Vec<Group>>,
+    channel: Option<Vec<Group>>,
+}
+
+impl GroupResolver {
+    /// Resuelve una referencia de grupo (id o nombre exacto) contra la
+    /// lista en caché (leyéndola una sola vez por kind).
+    async fn resolve(
+        &mut self,
+        api: &impl ServerApi,
+        kind: GroupKind,
+        r: &GroupRef,
+    ) -> Result<u32, ResolveError> {
+        let groups: &[Group] = match kind {
+            GroupKind::Server => {
+                if self.server.is_none() {
+                    self.server = Some(api.server_groups().await?);
+                }
+                self.server.as_deref().unwrap_or_default()
+            }
+            GroupKind::Channel => {
+                if self.channel.is_none() {
+                    self.channel = Some(api.channel_groups().await?);
+                }
+                self.channel.as_deref().unwrap_or_default()
+            }
+        };
+        let (what, id_label) = match kind {
+            GroupKind::Server => ("server group", "sgid"),
+            GroupKind::Channel => ("channel group", "cgid"),
+        };
+        match r {
+            GroupRef::Id(id) => {
+                if groups.iter().any(|g| g.id == *id) {
+                    Ok(*id)
+                } else {
+                    let existing = groups
+                        .iter()
+                        .map(|g| g.id.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Err(ResolveError::NotFound {
+                        what,
+                        reference: id.to_string(),
+                        hint: Some(format!(
+                            "no {what} with {id_label}={id}; existing ids: {existing}"
+                        )),
+                    })
+                }
+            }
+            GroupRef::Name(name) => {
+                let want = Catalog::normalize(name);
+                let mut matches: Vec<&Group> = groups
+                    .iter()
+                    .filter(|g| Catalog::normalize(&g.name) == want)
+                    .collect();
+                matches.sort_by_key(|g| g.id);
+                match matches.as_slice() {
+                    [] => {
+                        let existing = groups
+                            .iter()
+                            .map(|g| format!("'{}'({id_label}={})", g.name, g.id))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        Err(ResolveError::NotFound {
+                            what,
+                            reference: name.clone(),
+                            hint: Some(format!(
+                                "group names match EXACTLY and are case-sensitive; existing {what}s: {existing}"
+                            )),
+                        })
+                    }
+                    [only] => Ok(only.id),
+                    _ => Err(ResolveError::Ambiguous {
+                        what,
+                        reference: name.clone(),
+                        candidates: matches
+                            .iter()
+                            .map(|g| format!("{id_label}={} '{}'", g.id, g.name))
+                            .collect(),
+                    }),
+                }
+            }
+        }
+    }
+}
+
 /// Resuelve un [`PermTargetArg`] a (PermTarget, resumen).
 async fn resolve_perm_target(
     api: &impl ServerApi,
     target: &PermTargetArg,
 ) -> Result<(PermTarget, PermTargetSummary), ToolError> {
+    let mut groups = GroupResolver::default();
+    resolve_perm_target_in(api, &mut groups, target).await
+}
+
+/// Igual que [`resolve_perm_target`] pero reutilizando un
+/// [`GroupResolver`] (una sola lectura de lista de grupos por llamada,
+/// ola 2): es lo que usa el lote `perm_set_multi` para N entradas.
+async fn resolve_perm_target_in(
+    api: &impl ServerApi,
+    groups: &mut GroupResolver,
+    target: &PermTargetArg,
+) -> Result<(PermTarget, PermTargetSummary), ToolError> {
     let resolved = match target {
         PermTargetArg::ServerGroup { group } => {
-            let sgid = resolve_group(api, GroupKind::Server, &parsed_group(group)?)
+            let sgid = groups
+                .resolve(api, GroupKind::Server, &parsed_group(group)?)
                 .await
                 .map_err(ToolError::from)?;
             PermTarget::ServerGroup { sgid }
         }
         PermTargetArg::ChannelGroup { group } => {
-            let cgid = resolve_group(api, GroupKind::Channel, &parsed_group(group)?)
+            let cgid = groups
+                .resolve(api, GroupKind::Channel, &parsed_group(group)?)
                 .await
                 .map_err(ToolError::from)?;
             PermTarget::ChannelGroup { cgid }
@@ -1891,12 +2089,81 @@ pub async fn channel_group_assign_core(
     })
 }
 
-/// Núcleo de `perm_set`: valida contra el catálogo, resuelve el destino y
-/// aplica TODAS las entradas directamente (cualquier cantidad — sin umbral
-/// de confirmación: la API manda el lote en un solo comando con `|`).
+/// Estado actual del destino, tolerante al 1281 "sin permisos asignados"
+/// (señal REAL de lista vacía — caps C; mismo tratamiento que G3(c) en
+/// guards.rs). Lectura previa de `perm_set` (ola 2: alimenta el estado
+/// resultante de la salida).
+async fn read_permissions_lenient(
+    api: &impl ServerApi,
+    target: &PermTarget,
+) -> Result<Vec<PermEntry>, ToolError> {
+    match api.permissions(target).await {
+        Ok(perms) => Ok(perms),
+        Err(ApiError::Server(TsError::Empty { .. })) => Ok(Vec::new()),
+        Err(error) => Err(ToolError::from(error)),
+    }
+}
+
+/// Estado RESULTANTE del destino (puro): la lectura previa MENOS los
+/// nombres escritos, MÁS las entradas validadas (upsert por nombre
+/// normalizado; ordenado por nombre como `perm_list`). La escritura es la
+/// fuente de verdad de lo aplicado — un único comando con `|` cuyo upsert
+/// sustituye exactamente esas entradas — así que NO hace falta lectura
+/// posterior para construir la salida (decisión documentada, ola 2).
+fn merge_perm_state(pre: &[PermEntry], written: &[PermEntry]) -> Vec<PermStateRow> {
+    let written_names: std::collections::HashSet<String> = written
+        .iter()
+        .map(|e| Catalog::normalize(&e.name))
+        .collect();
+    let mut rows: Vec<PermStateRow> = pre
+        .iter()
+        .filter(|e| !written_names.contains(&Catalog::normalize(&e.name)))
+        .map(|e| PermStateRow {
+            name: e.name.clone(),
+            value: e.value.raw(),
+            negated: e.negated,
+            skip: e.skip,
+        })
+        .collect();
+    for e in written {
+        rows.push(PermStateRow {
+            name: e.name.clone(),
+            value: e.value.raw(),
+            negated: e.negated,
+            skip: e.skip,
+        });
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows
+}
+
+/// Núcleo de `perm_set` (crea SU resolución por llamada): ver
+/// [`perm_set_core_in`].
 pub async fn perm_set_core(
     api: &impl ServerApi,
     view: &CatalogView,
+    args: &PermSetArgs,
+) -> Result<PermSetOutput, ToolError> {
+    let mut groups = GroupResolver::default();
+    perm_set_core_in(api, view, &mut groups, args).await
+}
+
+/// Núcleo de `perm_set` con resolución COMPARTIDA (ola 2): `groups` es el
+/// caché de listas de grupos de la llamada — `perm_set_multi` lo crea UNA
+/// vez y lo reusa para todas sus entradas (1 lectura de
+/// servergrouplist/channelgrouplist por llamada en vez de una por entrada).
+///
+/// Coste en comandos por entrada: 1 lectura previa del estado del destino
+/// (alimenta `perms` de la salida; el modelo ya no necesita un perm_list de
+/// verificación) + 1 escritura en lote. La decisión de estado: lectura
+/// PREVIA + upsert lógico ([`merge_perm_state`]), SIN lectura posterior.
+///
+/// Orden por entrada: validar contra el catálogo (puro, sin comandos) →
+/// resolver el destino → leer el estado actual → escribir.
+pub(crate) async fn perm_set_core_in(
+    api: &impl ServerApi,
+    view: &CatalogView,
+    groups: &mut GroupResolver,
     args: &PermSetArgs,
 ) -> Result<PermSetOutput, ToolError> {
     if args.perms.is_empty() {
@@ -1906,7 +2173,6 @@ pub async fn perm_set_core(
         ));
     }
     let target_arg = args.resolved_target()?;
-    let (target, summary) = resolve_perm_target(api, &target_arg).await?;
     let entries: Vec<PermEntry> = args
         .perms
         .iter()
@@ -1921,6 +2187,11 @@ pub async fn perm_set_core(
     let validated = Validator::new(view)
         .perm_entries(&entries)
         .map_err(ToolError::from)?;
+    let (target, summary) = resolve_perm_target_in(api, groups, &target_arg).await?;
+
+    // Lectura PREVIA del estado (1 cmd): valida el estado actual y alimenta
+    // el estado resultante de la salida (1281 → lista vacía, señal real).
+    let pre = read_permissions_lenient(api, &target).await?;
 
     let applied = validated.len();
     api.set_permissions(&target, &validated)
@@ -1929,6 +2200,7 @@ pub async fn perm_set_core(
     Ok(PermSetOutput {
         target: summary,
         applied,
+        perms: merge_perm_state(&pre, &validated),
     })
 }
 
@@ -2190,7 +2462,9 @@ pub async fn perm_remove_plan(
     Ok((op, preview))
 }
 
-/// Núcleo de `token_delete` (preview: grupo destino de la key).
+/// Núcleo de `token_delete` (preview: grupo destino de la key). La op es
+/// IRREVERSIBLE (hallazgo de fidelidad §1.5): el `warning` del preview — y
+/// la nota de la ejecución ([`EXECUTED_NOTE_TOKEN_DELETE`]) — lo explican.
 pub async fn token_delete_plan(
     api: &impl ServerApi,
     token: &str,
@@ -2222,8 +2496,10 @@ pub async fn token_delete_plan(
         "group_id": entry.group_id,
         "channel_id": entry.channel_id,
         "description": entry.description,
-        "warning": "whoever holds this key loses the path to the group / quien tenga esta \
-             key pierde el camino al grupo",
+        "warning": format!(
+            "{TOKEN_DELETE_WARNING} Whoever holds this key loses the path to the \
+             group / quien tenga esta key pierde el camino al grupo"
+        ),
     });
     Ok((op, preview))
 }
@@ -2367,7 +2643,7 @@ pub async fn run_destructive<T: SnapshotSource + Clone>(
         result: Some(execution.result),
         auto_snapshot: execution.auto_snapshot,
         warning: request.warning,
-        note: EXECUTED_NOTE.to_owned(),
+        note: executed_note_for(&request.op).to_owned(),
     })
 }
 
@@ -2412,7 +2688,7 @@ pub(crate) async fn execute_with_audit(
                 result: Some(execution.result),
                 auto_snapshot: execution.auto_snapshot,
                 warning: request.warning,
-                note: EXECUTED_NOTE.to_owned(),
+                note: executed_note_for(&request.op).to_owned(),
             })
         }
         Err(error) => {
@@ -2640,8 +2916,8 @@ impl BotServer {
         Ok(Json(channel_group_assign_core(state.api(), &args).await?))
     }
 
-    /// English: set permissions by name on any of the 5 targets — ANY entry count applies directly (catalog validation + guards + audit; one batched command).
-    /// Español: fija permisos por nombre en cualquiera de los 5 destinos — cualquier cantidad se aplica directamente (validación de catálogo + guards + auditoría; un único comando por lotes).
+    /// English: set permissions by name on any of the 5 targets — ANY entry count applies directly (catalog validation + guards + audit; one batched command). The response carries `perms`: the target's resulting permission state after applying — verify with it, no extra perm_list calls.
+    /// Español: fija permisos por nombre en cualquiera de los 5 destinos — cualquier cantidad se aplica directamente (validación de catálogo + guards + auditoría; un único comando por lotes). La respuesta trae `perms`: el estado resultante de los permisos del destino tras aplicar — verifica con él, sin llamadas extra a perm_list.
     /// Ejemplo / Example: {"target_type":"server_group","group":"VIP","perms":[{"name":"b_channel_create_permanent","value":1}]}
     #[tool(name = "perm_set")]
     async fn perm_set(
@@ -2797,8 +3073,8 @@ impl BotServer {
         Ok(Json(token_list_core(state.api()).await?))
     }
 
-    /// English: DESTRUCTIVE delete a privilege key by its exact value — EXECUTES IMMEDIATELY with an automatic pre-snapshot first (dry_run=true previews).
-    /// Español: DESTRUCTIVA borra una privilege key por su valor exacto — se ejecuta YA con pre-snapshot automático antes (dry_run=true sólo muestra el preview).
+    /// English: DESTRUCTIVE delete a privilege key by its exact value — EXECUTES IMMEDIATELY and is IRREVERSIBLE (no pre-snapshot: snapshots do NOT capture keys; the token value is server-generated and cannot be recreated); dry_run=true previews.
+    /// Español: DESTRUCTIVA borra una privilege key por su valor exacto — se ejecuta YA y es IRREVERSIBLE (sin pre-snapshot: los snapshots NO capturan keys; el valor del token lo genera el servidor y no se puede recrear); dry_run=true sólo muestra el preview.
     #[tool(name = "token_delete")]
     async fn token_delete(
         &self,
@@ -2817,7 +3093,7 @@ impl BotServer {
             DestructiveRequest {
                 op,
                 preview,
-                warning: String::new(),
+                warning: TOKEN_DELETE_WARNING.to_owned(),
             },
             args.dry_run.unwrap_or(false),
         )
@@ -3971,5 +4247,216 @@ mod tests {
         })
         .expect("PermRemoveArgs serializa");
         test_support::drift_campos_publicados(TOOL, &poblado, &["target"]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests: api contable compartida (changes/batch/read, ola 2)
+// ---------------------------------------------------------------------------
+
+/// Api contable para los tests offline de las tres herramientas (ola 2):
+/// delega en una `GuardedApi<FakeServer>` (G1–G5 activos, como en
+/// producción) y REGISTRA cada lectura/escritura que el core hace — la
+/// medida de "comandos" del cable (`servergrouplist`, `permlist`,
+/// `servergroupaddperm`, …; cada método de la api mapea 1 comando).
+///
+/// Vive aquí para COMPARTIRLA entre los tests de `changes.rs`, `batch.rs`
+/// y `read.rs` vía `crate::tools::changes::counting`. `bot-edicion` NO
+/// depende de `async-trait`, así que la impl escribe los futuros boxed A
+/// MANO con el desugar EXACTO de `#[async_trait::async_trait]` (aridad de
+/// lifetimes y bounds espejo del trait; verificado en compilación: E0195
+/// exige la aridad exacta). Los métodos que los caminos probados no usan
+/// responden `Unsupported`: si el core los llamara, el test salta.
+#[cfg(test)]
+pub(crate) mod counting {
+    use std::collections::BTreeMap;
+    use std::future::Future;
+    use std::pin::Pin;
+
+    use bed_core::api::{ApiError, PermOverviewRow, ServerApi, ServerInfo, TokenEntry};
+    use bed_core::fake::FakeServer;
+    use bed_core::guards::GuardedApi;
+    use bed_core::model::{
+        Channel, ChannelProps, ClientRef, Group, GroupKind, LivePermission, PermEntry, PermTarget,
+    };
+    use bed_core::snapshot::{ChannelGroupAssignment, SnapshotSource};
+
+    /// Api contable. La api envuelta queda accesible vía [`Self::api_interna`]
+    /// para siembras y para construir la `CatalogView` SIN contaminar el
+    /// conteo.
+    pub(crate) struct CountingApi {
+        inner: GuardedApi<FakeServer>,
+        llamadas: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl CountingApi {
+        pub(crate) fn new(inner: GuardedApi<FakeServer>) -> Self {
+            Self {
+                inner,
+                llamadas: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        /// La api envuelta (para sembrar estado o construir la vista de
+        /// catálogo sin contar sus comandos).
+        pub(crate) fn api_interna(&self) -> &GuardedApi<FakeServer> {
+            &self.inner
+        }
+
+        fn registra(&self, cmd: &'static str) {
+            self.llamadas.lock().unwrap().push(cmd);
+        }
+
+        /// Nº de llamadas registradas de UN comando.
+        pub(crate) fn n(&self, cmd: &str) -> usize {
+            self.llamadas
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| **c == cmd)
+                .count()
+        }
+
+        /// Total de comandos registrados.
+        pub(crate) fn total(&self) -> usize {
+            self.llamadas.lock().unwrap().len()
+        }
+
+        /// Registro completo (mensaje de un assert fallido).
+        pub(crate) fn nombres(&self) -> Vec<&'static str> {
+            self.llamadas.lock().unwrap().clone()
+        }
+    }
+
+    /// Stub de un método del trait con el desugar EXACTO de
+    /// `#[async_trait]`: los parámetros de lifetime van EN EL MISMO ORDEN
+    /// de roles que el trait (self `'a`, luego los de los argumentos
+    /// prestados `$lt`, y el del futuro boxed `'o` AL FINAL — el
+    /// emparejamiento de firmas es POSICIONAL) y con sus bounds espejo.
+    /// Responde `Unsupported` SIEMPRE — si el core llama algo del camino no
+    /// probado, el test falla ruidoso.
+    macro_rules! stub_unsupported {
+        ($($name:ident <'a $(, $lt:lifetime)* -> 'o> ($($arg:tt)*) -> $ret:ty),* $(,)?) => {
+            $(
+                fn $name<'a $(, $lt)*, 'o>(
+                    &'a self,
+                    $($arg)*
+                ) -> Pin<Box<dyn Future<Output = $ret> + Send + 'o>>
+                where
+                    'a: 'o,
+                    Self: Sync + 'o $(, $lt: 'o)*,
+                {
+                    Box::pin(async move {
+                        Err(ApiError::Unsupported(format!(
+                            "CountingApi no implementa {} (el test fallaria si el core lo llamara)",
+                            stringify!($name)
+                        )))
+                    })
+                }
+            )*
+        };
+    }
+
+    impl ServerApi for CountingApi {
+        fn server_groups<'a, 'o>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Group>, ApiError>> + Send + 'o>>
+        where
+            'a: 'o,
+            Self: Sync + 'o,
+        {
+            self.registra("servergrouplist");
+            Box::pin(self.inner.server_groups())
+        }
+
+        fn channel_groups<'a, 'o>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Group>, ApiError>> + Send + 'o>>
+        where
+            'a: 'o,
+            Self: Sync + 'o,
+        {
+            self.registra("channelgrouplist");
+            Box::pin(self.inner.channel_groups())
+        }
+
+        fn permissions<'a, 'b, 'o>(
+            &'a self,
+            target: &'b PermTarget,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<PermEntry>, ApiError>> + Send + 'o>>
+        where
+            'a: 'o,
+            'b: 'o,
+            Self: Sync + 'o,
+        {
+            self.registra("permlist");
+            Box::pin(self.inner.permissions(target))
+        }
+
+        fn set_permissions<'a, 'b, 'd, 'o>(
+            &'a self,
+            target: &'b PermTarget,
+            perms: &'d [PermEntry],
+        ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send + 'o>>
+        where
+            'a: 'o,
+            'b: 'o,
+            'd: 'o,
+            Self: Sync + 'o,
+        {
+            self.registra("servergroupaddperm");
+            Box::pin(self.inner.set_permissions(target, perms))
+        }
+
+        stub_unsupported! {
+            channels<'a -> 'o>() -> Result<Vec<Channel>, ApiError>,
+            clients<'a -> 'o>() -> Result<Vec<ClientRef>, ApiError>,
+            client_db_find<'a, 'b -> 'o>(_query: &'b str, _by_uid: bool) -> Result<Vec<ClientRef>, ApiError>,
+            client_db_info<'a -> 'o>(_cldbid: u32) -> Result<Option<ClientRef>, ApiError>,
+            client_db_delete<'a -> 'o>(_cldbid: u32) -> Result<(), ApiError>,
+            permission_list<'a -> 'o>() -> Result<Vec<LivePermission>, ApiError>,
+            perm_overview<'a, 'b -> 'o>(_cldbid: u32, _cid: u32, _perm_name: &'b str) -> Result<Vec<PermOverviewRow>, ApiError>,
+            tokens<'a -> 'o>() -> Result<Vec<TokenEntry>, ApiError>,
+            server_info<'a -> 'o>() -> Result<ServerInfo, ApiError>,
+            create_channel<'a, 'b, 'd -> 'o>(_name: &'b str, _parent: Option<u32>, _props: &'d ChannelProps) -> Result<u32, ApiError>,
+            edit_channel<'a, 'b -> 'o>(_cid: u32, _props: &'b ChannelProps) -> Result<(), ApiError>,
+            move_channel<'a -> 'o>(_cid: u32, _parent: Option<u32>, _order: Option<u64>) -> Result<(), ApiError>,
+            delete_channel<'a -> 'o>(_cid: u32, _force: bool) -> Result<(), ApiError>,
+            create_group<'a, 'b -> 'o>(_kind: GroupKind, _name: &'b str, _type_: Option<u32>) -> Result<u32, ApiError>,
+            rename_group<'a, 'b -> 'o>(_kind: GroupKind, _id: u32, _name: &'b str) -> Result<(), ApiError>,
+            copy_group<'a, 'b -> 'o>(_kind: GroupKind, _src: u32, _new_name: &'b str, _type_: Option<u32>) -> Result<u32, ApiError>,
+            delete_group<'a -> 'o>(_kind: GroupKind, _id: u32, _force: bool) -> Result<(), ApiError>,
+            set_server_group_member<'a -> 'o>(_sgid: u32, _cldbid: u32, _member: bool) -> Result<(), ApiError>,
+            set_channel_group_of_client<'a -> 'o>(_cgid: u32, _cid: u32, _cldbid: u32) -> Result<(), ApiError>,
+            remove_permissions<'a, 'b, 'd -> 'o>(_target: &'b PermTarget, _names: &'d [String]) -> Result<(), ApiError>,
+            token_create<'a, 'b -> 'o>(_kind: GroupKind, _group_id: u32, _description: &'b str) -> Result<String, ApiError>,
+            token_delete<'a, 'b -> 'o>(_token: &'b str) -> Result<(), ApiError>,
+            server_edit<'a, 'b -> 'o>(_props: &'b BTreeMap<String, String>) -> Result<(), ApiError>
+        }
+    }
+
+    impl SnapshotSource for CountingApi {
+        fn group_members<'a, 'o>(
+            &'a self,
+            sgid: u32,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<ClientRef>, ApiError>> + Send + 'o>>
+        where
+            'a: 'o,
+            Self: Sync + 'o,
+        {
+            self.registra("servergroupclientlist");
+            Box::pin(self.inner.group_members(sgid))
+        }
+
+        fn channel_group_assignments<'a, 'o>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<ChannelGroupAssignment>, ApiError>> + Send + 'o>>
+        where
+            'a: 'o,
+            Self: Sync + 'o,
+        {
+            self.registra("channelgroupclientlist");
+            Box::pin(self.inner.channel_group_assignments())
+        }
     }
 }

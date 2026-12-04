@@ -8,9 +8,10 @@
 
 **El tiempo de una orden se reparte así (producción, audit 497 llamadas):**
 
+<!-- (corregido v2: el "~79 %" era una ESTIMACIÓN sobre las órdenes de escritura del audit; la ronda 2 lo MIDIO con órdenes reales (T4.2, O1-O4): el modelo ocupa el 60-95 % del wall según la orden — ver docs/perf/report-v2.md §4) -->
 | Parte | Tiempo | % del wall |
 |---|---|---|
-| **Modelo pensando entre tools** (gaps > 3 s, p50 = 40 s por turno) | ~37,5 min | **~79 %** |
+| **Modelo pensando entre tools** (gaps > 3 s, p50 = 40 s por turno) | ~37,5 min | **~79 %** (estimación; **medido en v2 con órdenes reales: 60-95 % del wall según la orden** — O1: 47 s de modelo vs 1,7 s de tools; O4-rep3: 360 s con 1 llamada) |
 | **Dentro de las tools** (497 llamadas) | ~10 min (est.) | ~21 % |
 | — de las cuales **rate-limit (4 cmd/s)** | ~99 % del tiempo de tool | |
 | — de las cuales red (latencia servidor) | ~1 % (en local; ver matriz) | |
@@ -42,9 +43,11 @@ es irrelevante frente al pacing de 250 ms/cmd.
 clientes) · `channel_groups` 1,75 s · `channels` 1,25 s · `pairs` 0,5 s.
 Cada sección cuesta exactamente `comandos × 250 ms`.
 
+<!-- (corregido v2: "~800 comandos" es una ESTIMACIÓN; lo MEDIDO es 462 cmds por snapshot en fixture de tamaño L (matriz v1) y 470 con los residuos de las pruebas v2 — v2-results.csv / v2-perf.jsonl) -->
 **Proyección a producción** (~35 grupos, ~60 canales, ~300 clientes con
-membresías): **~800 comandos ⇒ ~3,5 min por snapshot ⇒ ~3,5 min añadidos a
-CADA operación destructiva** (el pre-snapshot es automático). Las órdenes
+membresías): **~800 comandos (estimación) ⇒ ~3,5 min por snapshot ⇒ ~3,5 min añadidos a
+CADA operación destructiva** (el pre-snapshot es automático; medido en
+fixture de tamaño L: 462 cmds, y 470 con los residuos v2). Las órdenes
 del audit con 30-70 tools (grupo_remove_client, perm_remove, restores…)
 pagaban ese precio una y otra vez.
 
@@ -66,7 +69,9 @@ pagaban ese precio una y otra vez.
 ### 2.3 Conexión y reconexión (Fase 3, parcial)
 
 * Conexión fría completa: ~1,7 s (handshake TeaClient + burst + catálogo
-  `permissionlist` + G2). Con el idle de 60 s por defecto, una orden cada
+  `permissionlist` + G2).
+  <!-- (corregido v2: ese ~1,7 s asume RTT 0; a RTT 100 la conexión fría cuesta ~2,5-2,7 s — v2-results.csv, b1_connect_cold con lat100 = 2,65-2,67 s) -->
+  Con el idle de 60 s por defecto, una orden cada
   > 60 s paga una reconexión completa.
 * La primera llamada tras `ts-reset` falla con 2568 (sin admin) hasta el
   re-enrolamiento — coste de operación, documentado en
@@ -74,11 +79,12 @@ pagaban ese precio una y otra vez.
 
 ## 3. Hipótesis del plan — veredicto
 
+<!-- (corregido v2: H3 VERIFICADO EN VIVO en la ronda 2: el bot admin (Server Admin) lleva b_client_ignore_antiflood=1 y no recibe floods (0 en ambas rondas); sin el permiso, 2 cmds → flood → rate a la MITAD al instante (20→10), verificado en vivo. La recuperación B (10→20 tras 30 s sin floods) NO se observó en vivo: la observación de vuelta a 20 tras el flood provino de una RECONEXIÓN tras idle (was_disconnected=true, RateLimiter fresco a 20), no de la recuperación — cubierta sólo por tests sintéticos, prueba en vivo pendiente. H1: lo medido en fixture es 462 cmds (470 con residuos v2); "~800 en prod" sigue siendo estimación — detalles en docs/perf/report-v2.md) -->
 | # | Hipótesis | Veredicto |
 |---|---|---|
-| H1 | El pre-snapshot domina las destructivas | ✅ CONFIRMADA (42 cmds vacío ⇒ ~800 en prod) |
+| H1 | El pre-snapshot domina las destructivas | ✅ CONFIRMADA (42 cmds vacío ⇒ ~800 en prod, estimación; medido en fixture L: 462-470 cmds) |
 | H2 | El rate-limit 4/s domina las tools multi-comando | ✅ CONFIRMADA (99 % del tiempo de tool) |
-| H3 | Flood deja el rate en 1/s toda la sesión | ⏳ matriz (sin floods en las corridas aún) |
+| H3 | Flood deja el rate en 1/s toda la sesión | ✅ verificado EN VIVO en v2: el flood sí baja el rate (20→10 al instante, sin ignore_antiflood) y el bot admin es inmune (0 floods en ambas rondas). ⚠️ La recuperación B (10→20) NO se observó en vivo: la vuelta a 20 provino de una RECONEXIÓN tras idle (`was_disconnected: true`), no de la recuperación — prueba en vivo pendiente |
 | H4 | Idle 60 s fuerza reconexión por orden | ✅ CONFIRMADA (1,7 s por orden esporádica) |
 | H5 | Auto/521/530 alargan la conexión | ✅ parcial (1,7 s total; desglose en matriz) |
 | H6 | La latencia pesa más que el rate | ❌ DESCARTADA a 4/s (250 ms/cmd > 100 ms RTT); a 20/s sí importa |
@@ -107,9 +113,13 @@ pagaban ese precio una y otra vez.
    (config, 0 floods medidos). Combinar con B (recuperación tras flood).
 4. **Reconexión por idle**: 1,7 s + ~8 cmds por orden esporádica. Arreglo:
    `BOT_EDICION_IDLE_SECS=900` (config).
+<!-- (corregido v2: "437 perm_set = 437 turnos" era INCORRECTO — muchas de esas llamadas se dispararon en el mismo segundo, no un turno cada una. Dato medido (T4.2/O2): con perm_set_multi, 2 perms × 5 grupos = 10 llamadas (83 s de wall, 36 s de tools), y el modelo la eligió solo en las 3 repeticiones) -->
 5. **Falta de batch multi-destino**: 437 `perm_set` individuales en el
-   audit = 437 turnos de modelo (~40 s c/u p50).
+   audit (muchas en el mismo segundo, NO un turno c/u). **Medido en v2**:
+   con `perm_set_multi`, 2 perms × 5 grupos = **10 llamadas** (83 s de
+   wall; O2), y el modelo la adopta solo (3/3 repeticiones).
 
+<!-- (corregido v2: los 2 fallos de b7 de esta matriz fueron del SEED del caso — group_add_client sobre un cliente ya miembro → error 531 "already member" —, no del producto; la columna err añadida en la ronda 2 lo confirma con datos (v2-results.csv, b7 rep1). Otra corrección v2: la columna "rate 20" de la tabla §5.1 asume RTT 0; a RTT 100 esos tiempos se DOBLAN (por comando rige max(1/rate, RTT); ver §5.3)) -->
 ## 5. Matriz Fase 3 (mediana de 3 repeticiones; 434/436 llamadas ok)
 
 ### 5.1 Tamaño L (60 canales, 35+8 grupos, 300 clientes) — wall por caso
@@ -126,6 +136,7 @@ pagaban ese precio una y otra vez.
 | b1/b10 conexión fría | 1,6-1,7 s | 1,6 s | 1,6 s | handshake (no rate-bound) |
 | b11/b12 probes | 1,2 s / 3,4 s | — | — | ver §5.4 |
 
+<!-- (corregido v2: la columna "rate 20" asume RTT 0; con RTT 100 los tiempos de esa columna se DOBLAN — por comando rige max(1/rate, RTT): a rate 20 cada comando costó 103 ms con RTT 100 (T2.3 v2). Ver §5.3) -->
 **Tamaño M**: mismas formas, ~1/3 (b5 = 36,8 s a rate 4; b7 = 38,2 s).
 
 **Escalado EXACTO con el rate**: 115,5 → 46,2 → 23,1 = ÷2,5 y ÷5.

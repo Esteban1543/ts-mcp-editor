@@ -8,8 +8,10 @@
 //!   cualquier cantidad), `token_create/list`.
 //! * (b) **El motor de ejecución destructiva** con `FakeServer` guardado:
 //!   `run_destructive`/`execute_op` — preview sin efectos, ejecución con
-//!   pre-snapshot automático `auto-*.json`, G1/G2 bloquean ANTES de dejar
-//!   snapshot, dry-run sin efectos.
+//!   pre-snapshot automático `auto-*.json` (EXCEPCIÓN `token_delete`: los
+//!   snapshots no capturan keys — sin pre-snapshot y nota de
+//!   IRREVERSIBILIDAD), G1/G2 bloquean ANTES de dejar snapshot, dry-run
+//!   sin efectos.
 //! * (c) **3 tests rmcp in-process** (cliente sobre duplex) para errores
 //!   de argumentos: nada llega a conectarse (chequeos PRE-conexión).
 //!
@@ -654,6 +656,28 @@ async fn perm_set_directa_con_exclusivos_teaspeak() {
     assert_eq!(out.applied, 4);
     assert_eq!(out.target.level, "server_group");
     assert_eq!(out.target.id, gid);
+    // Estado resultante en la salida (ola 2): lo escrito + el `auto-perm`
+    // que el fake añadió AL CREAR el grupo type 1 (b_group_is_permanent,
+    // lectura previa conservada por el merge). Ordenado por nombre.
+    assert_eq!(out.perms.len(), 5, "estado: {:?}", out.perms);
+    let nombres: Vec<&str> = out.perms.iter().map(|p| p.name.as_str()).collect();
+    assert!(nombres.contains(&"b_channel_create_temporary"));
+    assert!(nombres.contains(&"i_channel_modify_power"));
+    assert!(
+        nombres.contains(&"b_group_is_permanent"),
+        "lo previo se conserva en el estado: {nombres:?}"
+    );
+    assert!(
+        nombres.windows(2).all(|w| w[0] <= w[1]),
+        "ordenado por nombre: {nombres:?}"
+    );
+    let temporary = out
+        .perms
+        .iter()
+        .find(|p| p.name == "b_channel_create_temporary")
+        .unwrap();
+    assert_eq!(temporary.value, 1);
+    assert!(!temporary.negated && !temporary.skip);
 
     let stored = api
         .permissions(&PermTarget::ServerGroup { sgid: gid })
@@ -1095,6 +1119,15 @@ async fn perm_set_grande_aplica_todas_directamente() {
     .expect("perm_set grande");
     assert_eq!(out.applied, 30, "todas aplicadas directamente: {out:?}");
     assert_eq!(out.target.id, gid);
+    // Estado resultante (ola 2) = lo escrito (30) + el auto-perm del grupo
+    // (b_group_is_permanent, estado previo conservado por el merge).
+    assert_eq!(
+        out.perms.len(),
+        31,
+        "estado resultante: {}",
+        out.perms.len()
+    );
+    assert!(out.perms.iter().any(|p| p.name == "b_group_is_permanent"));
 
     let stored = api
         .permissions(&PermTarget::ServerGroup { sgid: gid })
@@ -1112,7 +1145,106 @@ async fn perm_set_grande_aplica_todas_directamente() {
     );
 }
 
-/// `token_delete`: preview con el destino → ejecución directa borra; token
+/// `perm_set` — el ESTADO resultante de la salida (ola 2) fusiona lo que el
+/// destino YA tenía (intacto) con lo escrito (upsert): decisión lectura
+/// PREVIA + upsert lógico, sin lectura posterior.
+#[tokio::test]
+async fn perm_set_estado_resultante_fusiona_lo_previo_con_lo_escrito() {
+    let (fake, api) = guarded();
+    let view = view(&api).await;
+    let gid = group_create_core(
+        &api,
+        &GroupCreateArgs {
+            kind: GroupKindArg::Server,
+            name: "[mcp-test] estado".to_owned(),
+            type_: Some(1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    // Estado PREVIO: dos permisos sembrados (uno se reescribe, otro se
+    // conserva).
+    fake.set_perms(
+        PermTarget::ServerGroup { sgid: gid },
+        vec![
+            PermEntry {
+                name: "i_client_talk_power".to_owned(),
+                id: None,
+                value: PermValue::Int(25),
+                negated: false,
+                skip: false,
+            },
+            PermEntry {
+                name: "b_channel_create_temporary".to_owned(),
+                id: None,
+                value: PermValue::Bool(false),
+                negated: false,
+                skip: false,
+            },
+        ],
+    );
+
+    // Escribimos: reescribimos talk_power (25→75) y añadimos uno nuevo.
+    let out = perm_set_core(
+        &api,
+        &view,
+        &PermSetArgs {
+            target_type: Some(TargetType::ServerGroup),
+            group: Some(format!("{gid}")),
+            perms: vec![
+                perm("i_client_talk_power", 75),
+                perm("i_channel_modify_power", 60),
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("perm_set con estado previo");
+
+    assert_eq!(out.applied, 2);
+    // El estado resultante son las TRES entradas: la reescrita con su valor
+    // NUEVO, la sembrada intacta y la añadida (set_perms REEMPLAZA la lista:
+    // el estado previo son exactamente las 2 sembradas).
+    assert_eq!(out.perms.len(), 3, "estado: {:?}", out.perms);
+    let talk = out
+        .perms
+        .iter()
+        .find(|p| p.name == "i_client_talk_power")
+        .expect("talk_power");
+    assert_eq!(talk.value, 75, "upsert con el valor nuevo");
+    let conservada = out
+        .perms
+        .iter()
+        .find(|p| p.name == "b_channel_create_temporary")
+        .expect("la sembrada se conserva");
+    assert_eq!(conservada.value, 0, "valor previo intacto");
+    assert!(
+        out.perms
+            .iter()
+            .any(|p| p.name == "i_channel_modify_power" && p.value == 60)
+    );
+    // Ordenado por nombre (como perm_list).
+    let mut sorted = out.perms.clone();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(out.perms, sorted, "orden por nombre");
+    // Y coincide con el servidor (la escritura es la fuente de verdad).
+    let stored = api
+        .permissions(&PermTarget::ServerGroup { sgid: gid })
+        .await
+        .expect("read-back");
+    assert_eq!(stored.len(), 3);
+    assert!(
+        stored
+            .iter()
+            .any(|p| p.name == "i_client_talk_power" && p.value.raw() == 75)
+    );
+}
+
+/// `token_delete`: preview con el destino y la advertencia de
+/// IRREVERSIBILIDAD → ejecución directa borra y NO escribe pre-snapshot
+/// NINGUNO (los snapshots no capturan keys — hallazgo §1.5); token
 /// desconocida → error visible.
 #[tokio::test]
 async fn token_delete_ejecucion_directa_y_desconocida() {
@@ -1132,13 +1264,17 @@ async fn token_delete_ejecucion_directa_y_desconocida() {
         .expect("plan token_delete");
     assert_eq!(preview["group_id"], 10);
     assert_eq!(preview["description"], "[mcp-test] desc");
+    // El preview AVISA de la irreversibilidad (dato, no instrucción).
+    let warning = preview["warning"].as_str().expect("warning");
+    assert!(warning.contains("IRREVERSIBLE"), "warning: {warning}");
+    assert!(warning.contains("Español"), "bilingüe: {warning}");
 
     let out = run_destructive(
         &api,
         DestructiveRequest {
             op,
             preview,
-            warning: String::new(),
+            warning: "IRREVERSIBLE".to_owned(),
         },
         false,
         &dir,
@@ -1148,8 +1284,30 @@ async fn token_delete_ejecucion_directa_y_desconocida() {
     assert_eq!(out.result.as_ref().unwrap()["deleted"], true);
     // La key desapareció de tokenlist.
     assert!(token_list_core(&api).await.unwrap().tokens.is_empty());
-    // Y quedó su pre-snapshot.
-    assert_eq!(json_files(&dir).len(), 1, "{:?}", json_files(&dir));
+    // SIN pre-snapshot: los snapshots no capturan privilege keys, así que
+    // no se escribe fichero y `auto_snapshot` va null.
+    assert!(
+        json_files(&dir).is_empty(),
+        "token_delete NO escribe pre-snapshot: {:?}",
+        json_files(&dir)
+    );
+    assert_eq!(out.auto_snapshot, None, "auto_snapshot null");
+    // La nota dice IRREVERSIBLE y NO promete snapshot_restore.
+    assert!(
+        out.note.contains("IRREVERSIBLE"),
+        "nota de irreversibilidad: {}",
+        out.note
+    );
+    assert!(
+        out.note.contains("NO way back"),
+        "sin camino de vuelta: {}",
+        out.note
+    );
+    assert!(
+        !out.note.contains("snapshot_restore is the way back"),
+        "la nota general mentiría aquí: {}",
+        out.note
+    );
 
     // Desconocida → error visible (sin ejecutar).
     let err = token_delete_plan(&api, "key-inexistente")
@@ -1160,6 +1318,94 @@ async fn token_delete_ejecucion_directa_y_desconocida() {
         "msg: {}",
         err.message()
     );
+}
+
+/// El brazo Blocked de `token_delete` (G2: key hacia el grupo protegido
+/// sgid 9) SIN snapshot que retirar: error visible, NADA en disco (no hay
+/// pre-snapshot que retirar — el flujo sigue coherente sin fichero).
+#[tokio::test]
+async fn token_delete_bloqueada_por_g2_no_deja_nada_en_disco() {
+    let (fake, api) = guarded();
+    let dir = snapshots_dir("td-g2");
+    fake.add_token(TokenEntry {
+        token: "key-protegida".to_owned(),
+        kind: GroupKind::Server,
+        group_id: 9, // Server Admin: PROTEGIDO por guard_config()
+        channel_id: None,
+        description: "[mcp-test] desc".to_owned(),
+        created: None,
+    });
+
+    let (op, _preview) = token_delete_plan(&api, "key-protegida")
+        .await
+        .expect("el plan se construye (sólo lecturas)");
+    let err = run_destructive(
+        &api,
+        DestructiveRequest {
+            op,
+            preview: json!({}),
+            warning: "IRREVERSIBLE".to_owned(),
+        },
+        false,
+        &dir,
+    )
+    .await
+    .expect_err("G2 bloquea");
+    assert!(err.to_string().contains("G2"), "err: {err}");
+    // Sin ficheros: sin pre-snapshot escrito, no hay nada que retirar.
+    assert!(
+        json_files(&dir).is_empty(),
+        "sin snapshot: {:?}",
+        json_files(&dir)
+    );
+    // La key SIGUE (el guard es pre-flight).
+    assert_eq!(token_list_core(&api).await.unwrap().tokens.len(), 1);
+}
+
+/// `token_delete` con dry_run=true: preview con la advertencia de
+/// irreversibilidad, NADA ejecutado, NINGÚN fichero y nota DRY-RUN.
+#[tokio::test]
+async fn token_delete_dry_run_muestra_irreversibilidad_y_no_toca_nada() {
+    let (fake, api) = guarded();
+    let dir = snapshots_dir("td-dry-run");
+    fake.add_token(TokenEntry {
+        token: "key-dry".to_owned(),
+        kind: GroupKind::Server,
+        group_id: 10,
+        channel_id: None,
+        description: "[mcp-test] desc".to_owned(),
+        created: None,
+    });
+
+    let (op, preview) = token_delete_plan(&api, "key-dry").await.expect("plan");
+    let out = run_destructive(
+        &api,
+        DestructiveRequest {
+            op,
+            preview,
+            warning: "IRREVERSIBLE".to_owned(),
+        },
+        true,
+        &dir,
+    )
+    .await
+    .expect("dry-run");
+
+    assert!(!out.executed);
+    assert!(out.result.is_none());
+    assert_eq!(out.auto_snapshot, None);
+    assert!(out.note.contains("DRY-RUN"), "nota: {}", out.note);
+    assert!(
+        out.warning.contains("IRREVERSIBLE"),
+        "la advertencia viaja también en dry-run: {out:?}"
+    );
+    assert!(
+        json_files(&dir).is_empty(),
+        "nada escrito: {:?}",
+        json_files(&dir)
+    );
+    // La key SIGUE.
+    assert_eq!(token_list_core(&api).await.unwrap().tokens.len(), 1);
 }
 
 /// `server_edit` con clave DESCONOCIDA → error que lista las admitidas; la

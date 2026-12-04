@@ -1370,7 +1370,7 @@ impl Bench {
         for repeat in 1..=self.repeats {
             let setup = self.mcp.call_tool(
                 "token_create",
-                &json!({"kind": "server", "group": group.clone(), "description": "bench"}),
+                &json!({"kind": "server", "group": group.clone(), "description": "[mcp-test] bench"}),
             );
             let token = setup
                 .result

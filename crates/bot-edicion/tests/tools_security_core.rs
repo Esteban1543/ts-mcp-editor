@@ -31,11 +31,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bed_core::api::ServerApi as _;
 use bed_core::audit::{AuditEvent, AuditLog, AuditOutcome};
 use bed_core::catalog::Lang;
+use bed_core::diff::diff as diff_snapshots;
 use bed_core::fake::FakeServer;
 use bed_core::guards::{GuardConfig, GuardedApi};
-use bed_core::model::{Channel, ChannelProps, Group, GroupKind};
-use bed_core::planner::PlanOp;
-use bed_core::snapshot::{Snapshot, capture};
+use bed_core::model::{
+    Channel, ChannelProps, ClientRef, Group, GroupKind, PermEntry, PermTarget, PermValue,
+};
+use bed_core::planner::{PlanOp, plan_from_diff};
+use bed_core::snapshot::{CaptureScope, Snapshot, capture, capture_scoped, restore_target};
 use bed_core::templates::TemplateMode;
 
 use serde_json::{Value, json};
@@ -318,10 +321,14 @@ async fn snapshot_restore_construye_el_plan_y_restaura_directo() {
     fake.add_channel(canal(51, "[mcp-test] estado2"));
     fake.add_group(grupo_server(60, "[mcp-test] grupo nuevo"));
 
-    let (plan, preview) =
+    let (plan, preview, partial_target) =
         snapshot_restore_core(&api, &guard_config(), &dir, &snap.snapshot, Lang::En)
             .await
             .expect("plan de restore");
+    // Objetivo FULL: sin target parcial (el tercer valor) y sin campo scope
+    // raro en el preview.
+    assert!(partial_target.is_none());
+    assert_eq!(preview["scope"], json!("full"));
     // El plan borra Y y el grupo, y recrea X.
     let ops: Vec<&PlanOp> = plan.steps.iter().map(|s| &s.op).collect();
     assert!(
@@ -413,12 +420,556 @@ async fn snapshot_restore_construye_el_plan_y_restaura_directo() {
     let fresco = snapshot_create_core(&api, &dir)
         .await
         .expect("captura fresca");
-    let (plan, preview) =
+    let (plan, preview, partial_target) =
         snapshot_restore_core(&api, &guard_config(), &dir, &fresco.snapshot, Lang::En)
             .await
             .expect("plan vacío");
+    assert!(partial_target.is_none(), "una captura fresca es FULL");
     assert!(plan.steps.is_empty(), "{}", plan.summary());
     assert_eq!(preview["steps"], json!(0));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ===========================================================================
+// v2 T1/T2: restore de un objetivo PARCIAL (current de rebanada, plan igual,
+// pre-snapshot del executor de rebanada, aviso correcto)
+// ===========================================================================
+
+/// Escribe un snapshot a disco con un nombre válido (los tests externos no
+/// pueden usar `fresh_snapshot_path`/`atomic_write`, que son `pub(crate)`).
+fn escribir(dir: &std::path::Path, name: &str, snap: &Snapshot) {
+    std::fs::write(dir.join(name), snap.to_json().expect("json")).expect("escribir snapshot");
+}
+
+/// Entrada de permiso entera rápida.
+fn perm_int(name: &str, v: i64) -> PermEntry {
+    PermEntry {
+        name: name.to_owned(),
+        id: None,
+        value: PermValue::Int(v),
+        negated: false,
+        skip: false,
+    }
+}
+
+/// Semilla de los tests de parciales: grupo 20 no protegido (el 9 sí) con
+/// Alicia (cldbid 2) de miembro y un permiso; canal ajeno 30 con permisos.
+fn sembrar_parcial_fixture(fake: &FakeServer) {
+    fake.add_group(grupo_server(20, "[mcp-test] VIP"));
+    fake.add_client(ClientRef {
+        cldbid: 2,
+        clid: Some(2),
+        nickname: "Alicia".into(),
+        uid: None,
+        server_groups: vec![20],
+        channel_group: None,
+        channel: Some(1),
+    });
+    fake.set_perms(
+        PermTarget::ServerGroup { sgid: 20 },
+        vec![perm_int("i_client_talk_power", 25)],
+    );
+    fake.add_channel(canal(30, "[mcp-test] ajeno"));
+    fake.set_perms(
+        PermTarget::Channel { cid: 30 },
+        vec![perm_int("i_channel_needed_talk_power", 10)],
+    );
+}
+
+/// `snapshot_restore_core` de un PARCIAL: el current es la REBANADA (T1) y
+/// el plan sale IGUAL que con el current FULL histórico (fidelidad);
+/// el preview lleva el scope legible y el warning SOLO-REBANADA (T2).
+/// Patrón del test end-to-end del commit 7265600.
+#[tokio::test]
+async fn snapshot_restore_core_parcial_current_de_rebanada_y_plan_igual() {
+    let (fake, api) = guarded();
+    sembrar_parcial_fixture(&fake);
+    let dir = temp_dir("restore-parcial-core");
+
+    // 1) El pre-snapshot PARCIAL de la op, a disco (auto-*.json).
+    let partial = capture_scoped(
+        &api,
+        &CaptureScope::GroupRemoveClient {
+            sgid: 20,
+            name: "[mcp-test] VIP".to_owned(),
+        },
+    )
+    .await
+    .expect("parcial");
+    escribir(&dir, "auto-1000-0.json", &partial);
+
+    // 2) La destructiva: quitar a Alicia del grupo.
+    api.set_server_group_member(20, 2, false)
+        .await
+        .expect("quitar a Alicia");
+
+    // 3) El plan del core (current de rebanada, T1).
+    let (plan_scoped, preview, partial_target) =
+        snapshot_restore_core(&api, &guard_config(), &dir, "auto-1000-0.json", Lang::En)
+            .await
+            .expect("core");
+    let partial = partial_target.expect("el objetivo parcial viaja al wrapper");
+    assert_eq!(
+        partial.scope.as_deref(),
+        Some("minimal:group_remove_client")
+    );
+    // T2: scope legible + warning SOLO-REBANADA (no la del full).
+    assert_eq!(preview["scope"], json!("minimal:group_remove_client"));
+    let warning = preview["warning"].as_str().expect("warning del preview");
+    assert!(
+        warning.contains("minimal:group_remove_client"),
+        "nombra el scope: {warning}"
+    );
+    assert!(
+        warning.contains("SLICE-ONLY") && warning.contains("SOLO-REBANADA"),
+        "dice que restaura sólo la rebanada: {warning}"
+    );
+    assert!(
+        !warning.contains("everything created after it is DELETED"),
+        "el warning GENÉRICO del full no aparece: {warning}"
+    );
+
+    // 4) El MISMO plan con el current FULL (el camino histórico): debe salir
+    // IGUAL — la fidelidad de T1 (el diff de un parcial sólo ve su rebanada).
+    let target = Snapshot::from_json(
+        &std::fs::read_to_string(dir.join("auto-1000-0.json")).expect("leer el parcial"),
+    )
+    .expect("parsear el parcial");
+    let current = capture(&api).await.expect("current full");
+    let lifted = restore_target(&current, &target);
+    let delta = diff_snapshots(&current, &lifted);
+    let plan_full = plan_from_diff(&delta, &current, &guard_config()).expect("plan full");
+    assert_eq!(
+        plan_scoped.steps, plan_full.steps,
+        "el plan es IGUAL con current de rebanada"
+    );
+    // Y el plan SOLO re-asigna la membresía quitada (patrón del 7265600).
+    assert_eq!(plan_scoped.steps.len(), 1, "{}", plan_scoped.render());
+    assert!(
+        matches!(plan_scoped.steps[0].op, PlanOp::AddGroupMember { .. }),
+        "el único paso re-asigna la membresía: {}",
+        plan_scoped.render()
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Restore de un parcial EJECUTADO por el camino del wrapper
+/// (`execute_partial_restore`): el [`Executor`] toma las DOS vistas del
+/// mismo servidor y SU pre-snapshot es la REBANADA (struct pequeño: un
+/// grupo, secciones masivas vacías); la membresía se restaura y NADA más
+/// cambia (baseline full pre-op == post-restore).
+#[tokio::test]
+async fn restore_de_un_parcial_pre_snapshot_de_rebanada_y_nada_mas() {
+    let (fake, api) = guarded();
+    sembrar_parcial_fixture(&fake);
+    let dir = temp_dir("restore-parcial-exec");
+
+    // 1) El parcial a disco y la baseline full PRE-op.
+    let partial = capture_scoped(
+        &api,
+        &CaptureScope::GroupRemoveClient {
+            sgid: 20,
+            name: "[mcp-test] VIP".to_owned(),
+        },
+    )
+    .await
+    .expect("parcial");
+    escribir(&dir, "auto-2000-0.json", &partial);
+    let mut baseline = capture(&api).await.expect("baseline pre-op");
+    baseline.captured_at = 0;
+
+    // 2) La destructiva.
+    api.set_server_group_member(20, 2, false)
+        .await
+        .expect("quitar a Alicia");
+
+    // 3) El plan del core.
+    let (plan, _preview, partial) =
+        snapshot_restore_core(&api, &guard_config(), &dir, "auto-2000-0.json", Lang::En)
+            .await
+            .expect("core");
+    let partial = partial.expect("objetivo parcial");
+
+    // 4) EJECUCIÓN como el wrapper (execute_partial_restore): Executor con
+    // DOS vistas del MISMO servidor + apply_scoped con el objetivo parcial.
+    let inner: std::sync::Arc<GuardedApi<FakeServer>> = std::sync::Arc::new(api.clone());
+    let admin: std::sync::Arc<GuardedApi<GuardedApi<FakeServer>>> =
+        std::sync::Arc::new(GuardedApi::new(api.clone(), guard_config()));
+    let executor: bed_core::executor::Executor<GuardedApi<FakeServer>> =
+        bed_core::executor::Executor::new(inner, admin);
+    let pre_path = dir.join("auto-2100-0.json");
+    let report = executor
+        .apply_scoped(&plan, Some(&pre_path), Some(&partial))
+        .await
+        .expect("apply_scoped");
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    assert_eq!(report.applied.len(), 1, "sólo el paso de la rebanada");
+
+    // 5) Alicia vuelve al grupo…
+    let groups = api
+        .server_groups_by_client(2)
+        .await
+        .expect("grupos de Alicia");
+    assert!(groups.contains(&20), "membresía restaurada: {groups:?}");
+
+    // …y el pre-snapshot del executor ES la rebanada (T1): scope del
+    // parcial, UN grupo, secciones masivas VACÍAS — pesa la rebanada, no el
+    // servidor (el camino genérico escribiría ~toda la estructura).
+    let pre = Snapshot::from_json(&std::fs::read_to_string(&pre_path).expect("leer pre"))
+        .expect("parsear pre");
+    assert_eq!(
+        pre.scope.as_deref(),
+        Some("minimal:group_remove_client"),
+        "el pre-snapshot tiene forma de parcial"
+    );
+    assert_eq!(pre.server_groups.len(), 1, "sólo el grupo de la rebanada");
+    assert!(
+        pre.server_groups[0].members.iter().all(|m| m.cldbid != 2),
+        "el pre-snapshot es del ANTES del restore (Alicia fuera)"
+    );
+    assert!(pre.channels.is_empty(), "rebanada: sin canales");
+    assert!(pre.channel_groups.is_empty());
+    assert!(pre.assignments.is_empty());
+    assert!(pre.client_perms.is_empty());
+    assert!(pre.channel_client_perms.is_empty());
+
+    // …y NADA más cambió: post-restore == baseline (salvo el reloj).
+    let mut after = capture(&api).await.expect("post-restore full");
+    after.captured_at = 0;
+    assert_eq!(baseline, after, "sólo la rebanada se restauró");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Restore de un parcial de `channel_delete` de un canal NO raíz (el caso
+/// que NECESITA los ancestros: sin ellos las rutas no resuelven y el plan
+/// saldría VACÍO): el plan del core (current de rebanada) es IGUAL que el
+/// del camino full y recrea el subárbol bajo su padre vivo.
+#[tokio::test]
+async fn restore_parcial_channel_delete_no_raiz_recrea_subarbol() {
+    let (fake, api) = guarded();
+    // Padre raíz + hijo con permisos (el que se borra).
+    fake.add_channel(canal(40, "[mcp-test] base"));
+    fake.add_channel(Channel {
+        cid: 41,
+        parent: Some(40),
+        order: None,
+        name: "[mcp-test] sub".into(),
+        props: ChannelProps {
+            flag_permanent: Some(true),
+            ..ChannelProps::default()
+        },
+    });
+    fake.set_perms(
+        PermTarget::Channel { cid: 41 },
+        // Nombre de la lista viva del fake: la ejecución del plan pasa por
+        // `set_permissions` de verdad (2562 para nombres desconocidos).
+        vec![perm_int("i_channel_needed_join_power", 10)],
+    );
+    let dir = temp_dir("restore-parcial-ch");
+
+    // El parcial de la op (subárbol {41}, hijo NO raíz)…
+    let partial = capture_scoped(&api, &CaptureScope::ChannelDelete { cid: 41 })
+        .await
+        .expect("parcial");
+    escribir(&dir, "auto-6000-0.json", &partial);
+    // …la op: borrar el 41.
+    api.delete_channel(41, true).await.expect("borrar el 41");
+
+    // El plan del core: el current de rebanada trae el ANCESTRO 40 vivo (sin
+    // él, la ruta de la fila recreada no resolvería y el plan saldría vacío).
+    let (plan_scoped, preview, partial_target) =
+        snapshot_restore_core(&api, &guard_config(), &dir, "auto-6000-0.json", Lang::En)
+            .await
+            .expect("core");
+    let partial = partial_target.expect("objetivo parcial");
+    assert_eq!(partial.scope.as_deref(), Some("minimal:channel_delete"));
+    assert_eq!(preview["scope"], json!("minimal:channel_delete"));
+    // El plan recrea el canal bajo su padre y repone su permiso (2 pasos).
+    assert_eq!(plan_scoped.steps.len(), 2, "{}", plan_scoped.render());
+    assert!(
+        matches!(
+            plan_scoped.steps[0].op,
+            PlanOp::CreateChannel { ref path, .. } if path == "[mcp-test] base/[mcp-test] sub"
+        ),
+        "recrea el subcanal bajo su padre: {}",
+        plan_scoped.render()
+    );
+    assert!(
+        matches!(plan_scoped.steps[1].op, PlanOp::SetChannelPerms { .. }),
+        "repone los permisos del subcanal: {}",
+        plan_scoped.render()
+    );
+
+    // El MISMO plan con current FULL (camino histórico).
+    let target = Snapshot::from_json(
+        &std::fs::read_to_string(dir.join("auto-6000-0.json")).expect("leer el parcial"),
+    )
+    .expect("parsear");
+    let current = capture(&api).await.expect("current full");
+    let lifted = restore_target(&current, &target);
+    let delta = diff_snapshots(&current, &lifted);
+    let plan_full = plan_from_diff(&delta, &current, &guard_config()).expect("plan full");
+    assert_eq!(
+        plan_scoped.steps, plan_full.steps,
+        "el plan es IGUAL con current de rebanada (ancestros incluidos)"
+    );
+
+    // EJECUCIÓN por el camino del wrapper: el canal vuelve bajo el 40 y el
+    // pre-snapshot del executor es la rebanada (sólo el ancestro 40).
+    let inner: std::sync::Arc<GuardedApi<FakeServer>> = std::sync::Arc::new(api.clone());
+    let admin: std::sync::Arc<GuardedApi<GuardedApi<FakeServer>>> =
+        std::sync::Arc::new(GuardedApi::new(api.clone(), guard_config()));
+    let executor: bed_core::executor::Executor<GuardedApi<FakeServer>> =
+        bed_core::executor::Executor::new(inner, admin);
+    let pre_path = dir.join("auto-6100-0.json");
+    let report = executor
+        .apply_scoped(&plan_scoped, Some(&pre_path), Some(&partial))
+        .await
+        .expect("apply_scoped");
+    assert!(report.failed.is_none(), "{:?}", report.failed);
+    let sub = api
+        .channels()
+        .await
+        .expect("channels")
+        .into_iter()
+        .find(|c| c.name == "[mcp-test] sub")
+        .expect("recreado");
+    assert_eq!(sub.parent, Some(40), "de vuelta bajo su padre");
+    let pre = Snapshot::from_json(&std::fs::read_to_string(&pre_path).expect("leer pre"))
+        .expect("parsear pre");
+    assert_eq!(pre.scope.as_deref(), Some("minimal:channel_delete"));
+    assert_eq!(
+        pre.channels.iter().map(|c| c.cid).collect::<Vec<_>>(),
+        vec![40],
+        "la rebanada del pre-snapshot = el ANCESTRO vivo (el 41 no existe)"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ===========================================================================
+// v2 T3: snapshot_diff con lados parciales (sin artefacto del caso C)
+// ===========================================================================
+
+/// Diff FULL↔PARCIAL: ya no reporta «removed masivo» (las secciones vacías
+/// del parcial ya NO se leen como borradas): el diff ve SÓLO la rebanada
+/// (levantada sobre el lado full) y `warnings` lo dice. Caso C de
+/// `docs/perf/v2/fidelidad.md`.
+#[tokio::test]
+async fn snapshot_diff_full_vs_parcial_solo_la_rebanada() {
+    let (fake, api) = guarded();
+    sembrar_parcial_fixture(&fake);
+    let dir = temp_dir("diff-full-parcial");
+
+    // El parcial PRE-op (Alicia en el grupo)…
+    let partial = capture_scoped(
+        &api,
+        &CaptureScope::GroupRemoveClient {
+            sgid: 20,
+            name: "[mcp-test] VIP".to_owned(),
+        },
+    )
+    .await
+    .expect("parcial");
+    escribir(&dir, "auto-3000-0.json", &partial);
+    // …la op (Alicia fuera) y una foto full POST-op.
+    api.set_server_group_member(20, 2, false)
+        .await
+        .expect("quitar a Alicia");
+    let full = snapshot_create_core(&api, &dir)
+        .await
+        .expect("full post-op");
+
+    // ANTES del arreglo esto reportaba channels removed=~todos (las
+    // secciones vacías del parcial como borradas). Ahora: sólo la rebanada.
+    let out = snapshot_diff_core(
+        &api,
+        &dir,
+        Some(&full.snapshot),
+        Some("auto-3000-0.json"),
+        Lang::En,
+    )
+    .await
+    .expect("diff full→parcial");
+    assert_eq!(
+        out.counts.server_groups.changed, 1,
+        "{:?}",
+        out.counts.server_groups
+    );
+    assert_eq!(
+        out.counts.server_groups.added + out.counts.server_groups.removed,
+        0
+    );
+    assert_eq!(
+        out.counts.channels.added + out.counts.channels.removed + out.counts.channels.changed,
+        0,
+        "SIN artefacto de secciones vacías: {:?}",
+        out.counts.channels
+    );
+    assert_eq!(
+        out.counts.channel_groups.removed, 0,
+        "{:?}",
+        out.counts.channel_groups
+    );
+    assert_eq!(out.counts.client_perms.removed, 0);
+    assert_eq!(out.counts.channel_client_perms.removed, 0);
+    assert_eq!(out.counts.assignments.removed, 0);
+    // La nota de ámbito: un lado parcial levantado → el diff es de la
+    // rebanada, no del servidor entero.
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("PARTIAL") && w.contains("minimal:group_remove_client")),
+        "nota de rebanada levantada: {:?}",
+        out.warnings
+    );
+
+    // Dirección inversa (before parcial, after full): misma semántica
+    // levantada, con el signo del diff al revés (membresía quitada).
+    let rev = snapshot_diff_core(
+        &api,
+        &dir,
+        Some("auto-3000-0.json"),
+        Some(&full.snapshot),
+        Lang::En,
+    )
+    .await
+    .expect("diff parcial→full");
+    assert_eq!(
+        rev.counts.server_groups.changed, 1,
+        "{:?}",
+        rev.counts.server_groups
+    );
+    assert_eq!(
+        rev.counts.channels.added + rev.counts.channels.removed + rev.counts.channels.changed,
+        0,
+        "sin artefacto tampoco al revés"
+    );
+    assert!(!rev.warnings.is_empty(), "nota de rebanada también aquí");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Diff PARCIAL↔PARCIAL del MISMO scope: diff directo (la rebanada en dos
+/// momentos) SIN warnings de ámbito.
+#[tokio::test]
+async fn snapshot_diff_parcial_parcial_mismo_scope_directo() {
+    let (fake, api) = guarded();
+    sembrar_parcial_fixture(&fake);
+    let dir = temp_dir("diff-par-par");
+
+    let scope = CaptureScope::GroupRemoveClient {
+        sgid: 20,
+        name: "[mcp-test] VIP".to_owned(),
+    };
+    let p1 = capture_scoped(&api, &scope).await.expect("p1");
+    escribir(&dir, "auto-4000-0.json", &p1);
+    // La rebanada cambia: el permiso del grupo pasa de 25 a 50.
+    api.set_permissions(
+        &PermTarget::ServerGroup { sgid: 20 },
+        &[perm_int("i_client_talk_power", 50)],
+    )
+    .await
+    .expect("cambiar el permiso");
+    let p2 = capture_scoped(&api, &scope).await.expect("p2");
+    escribir(&dir, "auto-4100-0.json", &p2);
+
+    let out = snapshot_diff_core(
+        &api,
+        &dir,
+        Some("auto-4000-0.json"),
+        Some("auto-4100-0.json"),
+        Lang::En,
+    )
+    .await
+    .expect("diff mismo scope");
+    // Sólo la rebanada: el grupo CAMBIÓ (el permiso), nada de artefactos.
+    assert_eq!(
+        out.counts.server_groups.changed, 1,
+        "{:?}",
+        out.counts.server_groups
+    );
+    assert_eq!(
+        out.counts.channels.added + out.counts.channels.removed + out.counts.channels.changed,
+        0,
+        "{:?}",
+        out.counts.channels
+    );
+    assert!(
+        out.rendered.contains("i_client_talk_power"),
+        "el cambio de la rebanada es visible: {}",
+        out.rendered
+    );
+    // Mismo scope: sin warnings de ámbito.
+    assert!(
+        out.warnings.is_empty(),
+        "mismo scope: sin avisos: {:?}",
+        out.warnings
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Diff PARCIAL↔PARCIAL con scopes DISTINTOS: warning claro («no
+/// interpretable como estado del servidor») en vez de silencio.
+#[tokio::test]
+async fn snapshot_diff_parcial_parcial_scopes_distintos_avisara() {
+    let (fake, api) = guarded();
+    sembrar_parcial_fixture(&fake);
+    let dir = temp_dir("diff-par-dist");
+
+    let p_group = capture_scoped(
+        &api,
+        &CaptureScope::GroupRemoveClient {
+            sgid: 20,
+            name: "[mcp-test] VIP".to_owned(),
+        },
+    )
+    .await
+    .expect("parcial de group_remove_client");
+    escribir(&dir, "auto-5000-0.json", &p_group);
+    let p_perm = capture_scoped(
+        &api,
+        &CaptureScope::PermRemove {
+            target: PermTarget::ServerGroup { sgid: 20 },
+            names: vec!["i_client_talk_power".to_owned()],
+        },
+    )
+    .await
+    .expect("parcial de perm_remove");
+    escribir(&dir, "auto-5100-0.json", &p_perm);
+
+    let out = snapshot_diff_core(
+        &api,
+        &dir,
+        Some("auto-5000-0.json"),
+        Some("auto-5100-0.json"),
+        Lang::En,
+    )
+    .await
+    .expect("diff scopes distintos");
+    assert!(
+        out.warnings.iter().any(|w| {
+            w.contains("DIFFERENT slices")
+                && w.contains("NOT interpretable as the server's state")
+                // ES: «NO es interpretable como el estado del servidor».
+                && w.contains("es interpretable como el estado del servidor")
+        }),
+        "warning claro de rebanadas distintas: {:?}",
+        out.warnings
+    );
+    // El warning NOMBRA ambos scopes.
+    let warning = out
+        .warnings
+        .iter()
+        .find(|w| w.contains("DIFFERENT slices"))
+        .expect("el warning existe");
+    assert!(
+        warning.contains("minimal:group_remove_client") && warning.contains("minimal:perm_remove")
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }

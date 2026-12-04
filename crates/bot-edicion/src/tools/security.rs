@@ -42,15 +42,50 @@
 //! pre-snapshot automático y nota bilingüe de irre recuperables. Ambos modos
 //! de plantilla (merge y exact) van por el MISMO camino (uniforme y más
 //! seguro que aplicar merge directo).
+//!
+//! # v2 T1/T2 — restore de un objetivo PARCIAL
+//!
+//! Cuando el objetivo es un parcial (`scope: "minimal:<op>"`, los
+//! `auto-*.json` de las ops destructivas en modo minimal), el flujo cambia
+//! en DOS puntos medidos (report-v2 §5.2: ~234 s → 1-4 comandos por
+//! captura):
+//!
+//! * el CURRENT del diff es la REBANADA actual
+//!   ([`bed_core::snapshot::capture_restore_slice`]) en vez del servidor
+//!   entero (~466 comandos): el diff de un parcial sólo mira su rebanada y
+//!   el plan sale IGUAL (fidelidad ya probada);
+//! * la ejecución pasa por [`execute_partial_restore`] (réplica local del
+//!   camino genérico de `changes.rs`, que no sabe llevar el scope) para que
+//!   el pre-snapshot del [`bed_core::executor::Executor`] sea TAMBIÉN la
+//!   rebanada ([`Executor::apply_scoped`]) — el «undo del undo» sólo
+//!   necesita esa rebanada.
+//!
+//! T2 (4.2): la advertencia del restore parcial NO es la genérica del full
+//! («todo lo creado después se BORRA», FALSA aquí): dice que restaura SOLO
+//! la rebanada capturada (con su scope legible) y que no toca nada ajeno;
+//! el preview y el resultado llevan el campo `"scope"`.
+//!
+//! # v2 T3 — diff con lados PARCIALES (4.3)
+//!
+//! [`snapshot_diff_core`] levanta la rebanada del lado parcial sobre el
+//! lado full ([`bed_core::snapshot::restore_target`]) ANTES de difear: sin
+//! eso, las secciones vacías del parcial se leen como «borrado masivo»
+//! (artefacto del caso C de `docs/perf/v2/fidelidad.md`). Ambos parciales:
+//! mismo scope → diff directo (la rebanada en dos momentos); scopes
+//! DISTINTOS → diff directo + warning explícito («no interpretable como
+//! estado del servidor»).
 
 use std::collections::VecDeque;
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use bed_core::audit::now_unix;
+use bed_core::audit::{AuditOutcome, now_unix};
 use bed_core::catalog::Lang;
 use bed_core::diff::{EntityDiff, diff as diff_snapshots};
-use bed_core::guards::GuardConfig;
+use bed_core::executor::Executor;
+use bed_core::guards::{GuardConfig, GuardedApi};
+use bed_core::live::LiveServerApi;
 use bed_core::planner::{ChangePlan, plan_from_diff};
 use bed_core::snapshot::{Snapshot, SnapshotSource, capture};
 use bed_core::templates::{Template, TemplateMode};
@@ -62,13 +97,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::data;
-use crate::server::BotServer;
-use crate::tools::ToolError;
+use crate::server::{BotServer, ConnectedProfile};
 use crate::tools::changes::{
-    DestructiveOutput, DestructiveRequest, PendingOp, audit_event, execute_with_audit,
-    fresh_snapshot_path, non_empty_name,
+    DestructiveOutput, DestructiveRequest, EXECUTED_NOTE, PendingOp, audit_event,
+    execute_with_audit, fresh_snapshot_path, non_empty_name,
 };
 use crate::tools::lenient::lenient_opt_bool;
+use crate::tools::{ToolCtx, ToolError};
 
 // ---------------------------------------------------------------------------
 // Plantillas embebidas + constantes
@@ -122,6 +157,69 @@ pub(crate) const TEMPLATE_WARNING: &str = "DESTRUCTIVE template apply: merge NEV
      todo lo que la plantilla no defina, salvo el canal por defecto y su subtree (G1). Las \
      contraseñas de canal de la plantilla son de solo-escritura; los ids numéricos, \
      iconos/archivos no se conservan al recrear.";
+
+/// EN: warning for restoring a PARTIAL target (v2 T2 / 4.2). The generic
+/// [`RESTORE_WARNING`] text ("everything created after it is DELETED") is
+/// FALSE for a partial: its plan only touches the captured slice. This says
+/// exactly that, naming the readable scope. Limitation included: slice
+/// semantics cannot DELETE, so re-created entities are not removed by the
+/// "undo of the undo" (re-run the original operation or restore a FULL
+/// snapshot instead).
+/// ES: advertencia al restaurar un objetivo PARCIAL (v2 T2 / 4.2). El texto
+/// genérico de [`RESTORE_WARNING`] («todo lo creado después se BORRA») es
+/// FALSO para un parcial: su plan sólo toca la rebanada capturada. Esto lo
+/// dice exactamente, nombrando el scope legible. Limitación incluida: la
+/// semántica de rebanada no sabe BORRAR, así que el «undo del undo» no
+/// quita las entidades recreadas (repite la operación original o restaura
+/// un snapshot FULL).
+fn partial_restore_warning(scope_label: &str) -> String {
+    format!(
+        "DESTRUCTIVE but SLICE-ONLY restore: the target is a PARTIAL pre-snapshot (scope \
+         \"{scope_label}\"), so this restore reverts ONLY the captured slice — nothing \
+         outside the slice is created, deleted or changed. The undo note also changes: a \
+         slice cannot DELETE, so what this restore re-creates stays re-created; to undo \
+         that, re-run the original operation or restore a FULL snapshot. Channel passwords \
+         are never captured. / Español: restauración DESTRUCTIVA pero SOLO-REBANADA: el \
+         objetivo es un pre-snapshot PARCIAL (ámbito \"{scope_label}\"), así que este \
+         restore revierte SOLO la rebanada capturada — nada ajeno a la rebanada se crea, \
+         se borra ni se cambia. La nota del undo también cambia: una rebanada no sabe \
+         BORRAR, así que lo que este restore recrea queda recreado; para deshacerlo, \
+         repite la operación original o restaura un snapshot FULL. Las contraseñas de \
+         canal jamás se capturan."
+    )
+}
+
+/// EN: note appended to `snapshot_diff` when ONE side is partial and gets
+/// lifted over the other (v2 T3 / 4.3): the diff then shows ONLY that
+/// slice, and the reader must know it.
+/// ES: nota que se añade a `snapshot_diff` cuando UN lado es parcial y se
+/// levanta sobre el otro (v2 T3 / 4.3): el diff muestra entonces SOLO esa
+/// rebanada, y quien lo lea debe saberlo.
+fn lifted_side_note(side_en: &str, side_es: &str, label: &str) -> String {
+    format!(
+        "the {side_en} side is a PARTIAL snapshot (scope \"{label}\") and was lifted over the \
+         other side: this diff shows ONLY its slice, not the whole server / el lado \
+         {side_es} es un snapshot PARCIAL (ámbito \"{label}\") y se levantó sobre el otro \
+         lado: este diff muestra SOLO su rebanada, no el servidor entero"
+    )
+}
+
+/// EN: warning when BOTH sides of a diff are partial with DIFFERENT scopes
+/// (v2 T3 / 4.3): the comparison is between two different slices and says
+/// nothing about the server's state.
+/// ES: advertencia cuando AMBOS lados de un diff son parciales con ámbitos
+/// DISTINTOS (v2 T3 / 4.3): la comparación es entre dos rebanadas distintas
+/// y no dice nada del estado del servidor.
+fn mismatched_slices_warning(before: &str, after: &str) -> String {
+    format!(
+        "diff between DIFFERENT slices: the before side is partial (scope \"{before}\") and \
+         the after side is partial (scope \"{after}\") — this is NOT interpretable as the \
+         server's state; diff each one against a FULL snapshot (or the live state) instead \
+         / diff entre rebanadas distintas: el lado antes es parcial (ámbito \"{before}\") y \
+         el lado después es parcial (ámbito \"{after}\") — NO es interpretable como el \
+         estado del servidor; difea cada uno contra un snapshot FULL (o el estado vivo)"
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Errores: conversiones a ToolError (visibles, bilingües)
@@ -464,6 +562,12 @@ pub struct SnapshotDiffOutput {
     pub before: String,
     /// Qué fue el lado «después» (nombre de fichero o `"live"`).
     pub after: String,
+    /// Avisos de ÁMBITO (v2 T3): un lado parcial levantado sobre el otro
+    /// (el diff muestra sólo su rebanada) o dos parciales con scopes
+    /// distintos (no interpretable como estado del servidor). Vacío en un
+    /// diff full↔full (o full↔live).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// `snapshot_restore`.
@@ -666,6 +770,25 @@ pub fn snapshot_list_core(snapshots_dir: &Path) -> Result<SnapshotListOutput, To
 
 /// Núcleo de `snapshot_diff` (sólo lectura): diff estructurado entre dos
 /// snapshots, o entre un snapshot y el estado VIVO (`after: None`).
+///
+/// v2 T3 (4.3) — semántica con lados PARCIALES (un diff directo leería las
+/// secciones vacías del parcial como «borrado masivo», artefacto del caso C
+/// de `docs/perf/v2/fidelidad.md`):
+///
+/// * exactamente UN lado parcial → se LEVANTA sobre el lado full
+///   ([`bed_core::snapshot::restore_target`]) ANTES de difear: el diff ve
+///   SÓLO la rebanada de ese parcial sobre el estado del otro lado (con una
+///   nota en `warnings` para que nadie lo lea como un diff del servidor
+///   entero). La dirección se conserva: el lado parcial sigue siendo el
+///   «antes» o el «después» que se pidió.
+/// * AMBOS parciales, MISMO scope → diff directo: la misma rebanada en dos
+///   momentos (secciones vacías a ambos lados = no capturado, no borrado).
+///   Matiz de canales: el diff empareja por RUTA y un parcial de
+///   `channel_delete` no trae los ANCESTROS, así que las filas de un
+///   subárbol no raíz pueden saltarse (limitación documentada).
+/// * AMBOS parciales, scopes DISTINTOS → diff directo + warning explícito
+///   («no interpretable como estado del servidor»): dos rebanadas distintas
+///   no describen el servidor, y callarlo sería el artefacto disfrazado.
 pub async fn snapshot_diff_core(
     api: &impl SnapshotSource,
     snapshots_dir: &Path,
@@ -681,7 +804,40 @@ pub async fn snapshot_diff_core(
             "live".to_owned(),
         ),
     };
-    let delta = diff_snapshots(&before_snapshot, &after_snapshot);
+    let before_partial = before_snapshot.is_partial();
+    let after_partial = after_snapshot.is_partial();
+    let mut warnings: Vec<String> = Vec::new();
+    // Lados EFECTIVOS: el parcial se monta sobre el lado full (el full y el
+    // diff directo pasan tal cual).
+    let lifted_before = if before_partial && !after_partial {
+        let label = before_snapshot.scope.as_deref().unwrap_or("full");
+        warnings.push(lifted_side_note("before", "«antes»", label));
+        Some(bed_core::snapshot::restore_target(
+            &after_snapshot,
+            &before_snapshot,
+        ))
+    } else {
+        None
+    };
+    let lifted_after = if after_partial && !before_partial {
+        let label = after_snapshot.scope.as_deref().unwrap_or("full");
+        warnings.push(lifted_side_note("after", "«después»", label));
+        Some(bed_core::snapshot::restore_target(
+            &before_snapshot,
+            &after_snapshot,
+        ))
+    } else {
+        None
+    };
+    if before_partial && after_partial && before_snapshot.scope != after_snapshot.scope {
+        warnings.push(mismatched_slices_warning(
+            before_snapshot.scope.as_deref().unwrap_or("full"),
+            after_snapshot.scope.as_deref().unwrap_or("full"),
+        ));
+    }
+    let before_ref = lifted_before.as_ref().unwrap_or(&before_snapshot);
+    let after_ref = lifted_after.as_ref().unwrap_or(&after_snapshot);
+    let delta = diff_snapshots(before_ref, after_ref);
     Ok(SnapshotDiffOutput {
         summary: delta.summary(),
         counts: DiffCounts {
@@ -699,6 +855,7 @@ pub async fn snapshot_diff_core(
         rendered: delta.render(lang),
         before: before_name,
         after: after_name,
+        warnings,
     })
 }
 
@@ -706,16 +863,38 @@ pub async fn snapshot_diff_core(
 /// difea y CONSTRUYE EL PLAN (guards estáticos G1–G5 en la construcción: un
 /// plan bloqueado es error visible ANTES de ejecutar o de escribir
 /// pre-snapshot alguno — requisito conservado del brief de 5.5). Devuelve
-/// (plan, preview) — la wrapper ejecuta con [`execute_with_audit`].
+/// (plan, preview, objetivo parcial) — la wrapper ejecuta con
+/// [`execute_with_audit`] (full) o [`execute_partial_restore`] (parcial).
+///
+/// v2 T1: cuando el objetivo es PARCIAL (`scope: "minimal:<op>"`), el
+/// CURRENT es la REBANADA actual ([`capture_restore_slice`]) en vez del
+/// servidor entero (~466 → 1-4 comandos): el diff de un parcial sólo mira
+/// su rebanada y el plan sale IGUAL que con current full (fidelidad probada
+/// en `docs/perf/v2/fidelidad.md`; los tests lo verifican comparando ambos
+/// caminos). FULL: todo como hoy.
+///
+/// v2 T2: el preview lleva el campo `"scope"` (legible: `"full"` o
+/// `"minimal:<op>"`) y, para parciales, una advertencia que dice que se
+/// restaura SOLO la rebanada (la genérica del full sería FALSA aquí).
 pub async fn snapshot_restore_core(
     api: &impl SnapshotSource,
     guard: &GuardConfig,
     snapshots_dir: &Path,
     snapshot: &str,
     lang: Lang,
-) -> Result<(ChangePlan, Value), ToolError> {
+) -> Result<(ChangePlan, Value, Option<Snapshot>), ToolError> {
     let (target, name) = load_snapshot(snapshots_dir, snapshot)?;
-    let current = capture(api).await.map_err(ToolError::from)?;
+    // v2 T1: objetivo parcial → current de REBANADA (mismo plan, ~466
+    // comandos menos). El tercer valor devuelto es el objetivo parcial:
+    // la wrapper lo pasa al Executor para que SU pre-snapshot también sea
+    // la rebanada.
+    let partial_target = target.is_partial().then(|| target.clone());
+    let current = match &partial_target {
+        Some(partial) => bed_core::snapshot::capture_restore_slice(api, partial)
+            .await
+            .map_err(ToolError::from)?,
+        None => capture(api).await.map_err(ToolError::from)?,
+    };
     // Fase 5.A: si el objetivo es un PARCIAL (pre-snapshot minimal), se
     // levanta su rebanada sobre el estado vivo ANTES de difear — sin esto,
     // las secciones vacías del parcial se leen como «borrar todo». Un
@@ -734,9 +913,29 @@ pub async fn snapshot_restore_core(
         ));
     }
     let (safe, destructive) = step_split(&plan);
+    // El ámbito legible del objetivo: el crudo del fichero ("full" si no
+    // trae scope). OJO: la DECISIÓN de parcial la toma `is_partial()`
+    // (None/"full"/etiqueta no-minimal ⇒ objetivo completo) — el warning
+    // sigue esa MISMA regla, no el texto crudo.
+    let scope_label = target.scope.clone().unwrap_or_else(|| "full".to_owned());
+    // v2 T2: advertencia CORRECTA por ámbito — la genérica describe
+    // semántica full y resulta engañosa para un parcial (cuyo plan real es
+    // mínimo y no borra nada ajeno a su rebanada).
+    let warning = if target.is_partial() {
+        partial_restore_warning(&scope_label)
+    } else {
+        "restore DELETES everything not in the snapshot except the default channel \
+             and its subtree (G1); channel passwords are not captured, ids/icons/files and \
+             deleted clients are not recoverable / restaurar BORRA todo lo que no esté en el \
+             snapshot salvo el canal por defecto y su subtree (G1); las contraseñas de canal \
+             no se capturan y los ids/iconos/archivos y clientes borrados no son recuperables"
+            .to_owned()
+    };
     let preview = json!({
         "op": "snapshot_restore",
         "snapshot": name,
+        // v2 T2: el ámbito del objetivo, legible ("full" | "minimal:<op>").
+        "scope": scope_label,
         "captured_at": target.captured_at,
         "steps": plan.steps.len(),
         "safe_steps": safe,
@@ -745,13 +944,113 @@ pub async fn snapshot_restore_core(
         "diff_summary": delta.summary(),
         "rendered": delta.render(lang),
         "warnings": warnings,
-        "warning": "restore DELETES everything not in the snapshot except the default channel \
-             and its subtree (G1); channel passwords are not captured, ids/icons/files and \
-             deleted clients are not recoverable / restaurar BORRA todo lo que no esté en el \
-             snapshot salvo el canal por defecto y su subtree (G1); las contraseñas de canal \
-             no se capturan y los ids/iconos/archivos y clientes borrados no son recuperables",
+        "warning": warning,
     });
-    Ok((plan, preview))
+    Ok((plan, preview, partial_target))
+}
+
+/// Ejecuta el restore de un objetivo PARCIAL (v2 T1): RÉPLICA local del
+/// camino `execute_with_audit` → `execute_plan_op` de `tools/changes.rs`
+/// (que NO se toca: su `PendingOp::Plan` no sabe llevar el scope al
+/// executor) con el ÚNICO delta de comportamiento: el pre-snapshot del
+/// [`Executor`] es la REBANADA actual del objetivo
+/// ([`Executor::apply_scoped`]) y no el servidor entero (el segundo
+/// cuello de botella de ~470 comandos). Auditoría con la MISMA semántica
+/// que el camino genérico: el fallo deja evento `Err` (best-effort), el
+/// éxito exige el evento `Ok` (fail-closed) y la parada en el primer paso
+/// produce el MISMO error visible (la run quedó PARCIAL y el pre-snapshot
+/// YA ESCRITO es el camino de vuelta).
+async fn execute_partial_restore(
+    ctx: &ToolCtx,
+    state: &Arc<ConnectedProfile>,
+    arguments: Value,
+    plan: ChangePlan,
+    partial: Snapshot,
+    preview: Value,
+    warning: String,
+) -> Result<DestructiveOutput, ToolError> {
+    const TOOL: &str = "snapshot_restore";
+    let snapshots_dir = data::snapshots_dir(ctx.profiles.data_dir(), state.name());
+    // Las DOS vistas del MISMO servidor, igual que execute_plan_op: `inner`
+    // (GuardedApi en Arc) captura el pre-snapshot — sus lecturas delegan
+    // directas — y `admin` re-envuelve guardada con la MISMA configuración:
+    // TODA escritura pasa G1–G5 por capa.
+    let api = state.api();
+    let inner: Arc<GuardedApi<LiveServerApi>> = Arc::new(api.clone());
+    let admin: Arc<GuardedApi<GuardedApi<LiveServerApi>>> =
+        Arc::new(GuardedApi::new(api.clone(), api.config().clone()));
+    let executor: Executor<GuardedApi<LiveServerApi>> = Executor::new(inner, admin);
+    let snapshot_path = fresh_snapshot_path(&snapshots_dir, "auto-");
+    let report = executor
+        .apply_scoped(&plan, Some(&snapshot_path), Some(&partial))
+        .await
+        .map_err(ToolError::from)?;
+    let auto_snapshot = report.pre_snapshot.as_ref().map(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    // Parada en el primer paso: MISMO error visible que execute_plan_op.
+    if let Some(failed) = &report.failed {
+        let total = report.applied.len() + report.pending.len() + 1;
+        let message = format!(
+            "multi-step plan '{}' stopped at step #{} ({} {}): {}. {} of {} step(s) applied, \
+             {} left pending — the server is in a PARTIAL state: the automatic pre-snapshot \
+             '{}' is the way back (snapshot_restore), or capture a fresh snapshot \
+             (snapshot_create) and re-plan",
+            report.plan_id,
+            failed.id,
+            failed.op,
+            failed.entity,
+            failed.error,
+            report.applied.len(),
+            total,
+            report.pending.len(),
+            auto_snapshot.as_deref().unwrap_or("auto-?.json"),
+        );
+        // Auditoría del fallo (best-effort, como el camino genérico).
+        let _ = audit_event(
+            state,
+            ctx.session_id(),
+            TOOL,
+            arguments,
+            AuditOutcome::Err {
+                code: "tool_error".to_owned(),
+                message: message.clone(),
+            },
+        );
+        return Err(ToolError::new(format!(
+            "{message} / Spanish: el plan multi-paso quedó PARCIAL (ver arriba): el \
+             pre-snapshot automático '{}' es el camino de vuelta",
+            auto_snapshot.as_deref().unwrap_or("auto-?.json")
+        )));
+    }
+    let mut result = serde_json::to_value(&report).map_err(|error| {
+        ToolError::new(format!(
+            "serializing the apply report: {error} / Spanish: no se pudo serializar el \
+             reporte de ejecución"
+        ))
+    })?;
+    // v2 T2: el ámbito del objetivo, legible también en el resultado.
+    if let Some(label) = &partial.scope {
+        result["scope"] = json!(label);
+    }
+    // Auditoría del éxito: fail-closed como execute_with_audit (la op YA
+    // está hecha; el error lo dice explícitamente).
+    if let Err(error) = audit_event(state, ctx.session_id(), TOOL, arguments, AuditOutcome::Ok) {
+        return Err(ToolError::new(format!(
+            "{error} / Spanish: la operación SÍ se ejecutó, pero la auditoría no se pudo \
+             escribir; revisa el directorio de datos del perfil"
+        )));
+    }
+    Ok(DestructiveOutput {
+        preview,
+        executed: true,
+        result: Some(result),
+        auto_snapshot,
+        warning,
+        note: EXECUTED_NOTE.to_owned(),
+    })
 }
 
 /// Núcleo de `template_list`: las tres embebidas + las custom del dueño.
@@ -984,8 +1283,8 @@ impl BotServer {
         Ok(Json(snapshot_list_core(&snapshots_dir)?))
     }
 
-    /// English: structural diff between two snapshots or between a snapshot and the CURRENT live state (before defaults to "latest", after to live); summary + per-section counts + rendered detail. Read-only.
-    /// Español: diff estructural entre dos snapshots o entre un snapshot y el estado VIVO actual (before por defecto "latest", after el vivo); resumen + cuentas por sección + detalle legible. Solo lectura.
+    /// English: structural diff between two snapshots or between a snapshot and the CURRENT live state (before defaults to "latest", after to live); summary + per-section counts + rendered detail. A diff involving a PARTIAL (minimal auto-) snapshot shows only its slice (lifted over the other side; see "warnings"). Read-only.
+    /// Español: diff estructural entre dos snapshots o entre un snapshot y el estado VIVO actual (before por defecto "latest", after el vivo); resumen + cuentas por sección + detalle legible. Un diff con un snapshot PARCIAL (auto minimal) muestra sólo su rebanada (levantada sobre el otro lado; mira "warnings"). Solo lectura.
     #[tool(name = "snapshot_diff", annotations(read_only_hint = true))]
     async fn snapshot_diff(
         &self,
@@ -1007,8 +1306,8 @@ impl BotServer {
         ))
     }
 
-    /// English: DESTRUCTIVE restore the server back to a snapshot (file name or "latest") — EXECUTES IMMEDIATELY with an automatic pre-snapshot first. Deletes everything not in the snapshot except the default channel (G1); static guard blocks surface BEFORE anything runs; dry_run=true previews.
-    /// Español: restauración DESTRUCTIVA del servidor a un snapshot (nombre de fichero o "latest") — se ejecuta YA con pre-snapshot automático antes. Borra todo lo que no esté en el snapshot salvo el canal por defecto (G1); los bloqueos de guards estáticos saltan ANTES de ejecutar nada; dry_run=true sólo muestra el preview.
+    /// English: DESTRUCTIVE restore the server back to a snapshot (file name or "latest") — EXECUTES IMMEDIATELY with an automatic pre-snapshot first. A FULL snapshot deletes everything not in it except the default channel (G1); a PARTIAL (minimal) auto-snapshot restores ONLY its captured slice — see the "scope" field in the preview. Static guard blocks surface BEFORE anything runs; dry_run=true previews.
+    /// Español: restauración DESTRUCTIVA del servidor a un snapshot (nombre de fichero o "latest") — se ejecuta YA con pre-snapshot automático antes. Un snapshot FULL borra todo lo que no esté en él salvo el canal por defecto (G1); un auto-snapshot PARCIAL (minimal) restaura SOLO su rebanada capturada — mira el campo "scope" del preview. Los bloqueos de guards estáticos saltan ANTES de ejecutar nada; dry_run=true sólo muestra el preview.
     #[tool(name = "snapshot_restore")]
     async fn snapshot_restore(
         &self,
@@ -1021,23 +1320,43 @@ impl BotServer {
         let snapshots_dir = data::snapshots_dir(ctx.profiles.data_dir(), state.name());
         // Guards estáticos en la CONSTRUCCIÓN del plan: un Blocked es error
         // visible ANTES de ejecutar o de escribir pre-snapshot alguno.
-        let (plan, preview) =
+        let (plan, preview, partial_target) =
             snapshot_restore_core(state.api(), state.guard(), &snapshots_dir, &snapshot, lang)
                 .await?;
         let arguments = json!({ "snapshot": args.snapshot, "dry_run": args.dry_run });
-        let output = execute_with_audit(
-            &ctx,
-            &state,
-            "snapshot_restore",
-            arguments,
-            DestructiveRequest {
-                op: PendingOp::Plan { plan },
-                preview,
-                warning: RESTORE_WARNING.to_owned(),
-            },
-            args.dry_run.unwrap_or(false),
-        )
-        .await?;
+        // v2 T2: la advertencia CORRECTA por ámbito — el texto genérico del
+        // restore full es FALSO para un parcial (su plan sólo toca la
+        // rebanada). El preview ya lleva la suya (misma regla) dentro.
+        let warning = match &partial_target {
+            Some(partial) => partial_restore_warning(partial.scope.as_deref().unwrap_or("full")),
+            None => RESTORE_WARNING.to_owned(),
+        };
+        let dry_run = args.dry_run.unwrap_or(false);
+        // v2 T1: un parcial EJECUTADO va por el camino local (el pre-snapshot
+        // del executor es la REBANADA); el dry-run (cero efectos, sin
+        // executor ni snapshot) y los objetivos FULL siguen por el motor
+        // genérico de changes.rs (pre-snapshot completo, histórico).
+        let output = match (partial_target, dry_run) {
+            (Some(partial), false) => {
+                execute_partial_restore(&ctx, &state, arguments, plan, partial, preview, warning)
+                    .await?
+            }
+            (_, dry_run) => {
+                execute_with_audit(
+                    &ctx,
+                    &state,
+                    "snapshot_restore",
+                    arguments,
+                    DestructiveRequest {
+                        op: PendingOp::Plan { plan },
+                        preview,
+                        warning,
+                    },
+                    dry_run,
+                )
+                .await?
+            }
+        };
         Ok(Json(output))
     }
 

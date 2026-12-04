@@ -11,6 +11,20 @@
 //! indirecta y la CLI de Fase 1.6 puede leer [`RateLimiter::current_rate`]
 //! para el estado de la conexión.
 //!
+//! # Flood "normal" vs flood BAN (error id 3331)
+//!
+//! El flood "normal" (el servidor pide frenar) solo MITIGA: mitad de rate y
+//! cubo vacío ([`RateLimiter::notify_flood`]). El flood BAN (`error id=3331`,
+//! el antiflood del servidor baneó esta IP) además PAUSA el limiter
+//! [`BAN_PENALTY`]: durante la ventana del ban TODOS los comandos responden
+//! 3331 — bajar el rate no evita el error, solo lo espacia (medido en vivo,
+//! docs/perf/report-v2.md §3.4: con el rate ya rebajado, todo comando siguió
+//! fallando hasta vencer la ventana). Durante la pausa
+//! [`RateLimiter::book_slot`] devuelve la espera hasta el fin de la ventana
+//! (el actor duerme y reintenta, igual que con la espera del token) y la
+//! recuperación gradual NO corre: su reloj de silencio arranca al VENCER el
+//! ban ([`RateLimiter::notify_flood_ban`]).
+//!
 //! # Reloj y tests
 //!
 //! Todas las medidas de tiempo usan [`tokio::time::Instant`]. La lógica de
@@ -40,6 +54,16 @@ const RECOVERY_AFTER: Duration = Duration::from_secs(30);
 /// default de 4 comandos/s cada escalón sube 1 comando/s.
 const RECOVERY_STEP_FRACTION: f64 = 0.25;
 
+/// Ventana de pausa ante un flood BAN (`error id=3331`): 60 s. El servidor
+/// fija la duración real del ban y no la anuncia por protocolo; 60 s es una
+/// cota conservadora de la ventana típica: durante ella TODO comando
+/// responde 3331, así que pausar el envío evita machacar al servidor con
+/// errores (que además pueden ALARGAR el castigo). Suficientemente corta
+/// para no dejar la conexión inservible por minutos, y cada aviso de ban
+/// nuevo re-ancla la ventana. La recuperación gradual (30 s sin floods) no
+/// corre dentro de la pausa: su reloj arranca al vencer el ban.
+pub(crate) const BAN_PENALTY: Duration = Duration::from_secs(60);
+
 /// Token bucket con rate adaptativo.
 ///
 /// * **Capacidad** = 1 s de comandos al rate actual (la ráfaga inicial y la
@@ -50,6 +74,10 @@ const RECOVERY_STEP_FRACTION: f64 = 0.25;
 ///   [`MIN_RATE`]) y cubo VACÍO, para forzar una pausa antes del siguiente
 ///   comando (un aviso de flood significa que la ventana del servidor ya
 ///   está caliente).
+/// * [`notify_flood_ban`](RateLimiter::notify_flood_ban): lo de arriba MÁS
+///   una pausa de [`BAN_PENALTY`] (flood BAN, error id 3331): durante la
+///   ventana `book_slot` devuelve la espera a su fin y la recuperación
+///   gradual no corre hasta vencida.
 /// * **Recuperación gradual**: tras [`RECOVERY_AFTER`] sin floods, cada
 ///   reserva sube el rate un escalón de [`RECOVERY_STEP_FRACTION`] del rate
 ///   INICIAL (techo = rate inicial), con el cubo SIN tocar. Siempre activa:
@@ -69,9 +97,13 @@ pub struct RateLimiter {
     tokens: f64,
     /// Última recarga (para acreditar la fracción transcurrida).
     last: tokio::time::Instant,
+    /// Fin de la ventana de pausa por flood BAN (`None` = sin ban). Vencida
+    /// deja de morder: `book_slot` compara contra `now`.
+    ban_until: Option<tokio::time::Instant>,
     /// Instante del ÚLTIMO flood (`None` = sin floods: nada que recuperar).
-    /// Solo lo escribe `notify_flood`: subir un escalón NO reinicia el reloj,
-    /// un flood sí (ver [`RateLimiter::maybe_recover`]).
+    /// Solo lo escriben `notify_flood` y `notify_flood_ban`: subir un
+    /// escalón NO reinicia el reloj, un flood sí (ver
+    /// [`RateLimiter::maybe_recover`]).
     last_flood: Option<tokio::time::Instant>,
     /// Escalón de recuperación pendiente de publicar (ver
     /// [`RateLimiter::take_recovered_rate`]): se fija en cada subida y lo
@@ -93,6 +125,7 @@ impl RateLimiter {
             capacity: rate,
             tokens: rate,
             last: tokio::time::Instant::now(),
+            ban_until: None,
             last_flood: None,
             recovered: None,
         }
@@ -101,7 +134,10 @@ impl RateLimiter {
     /// Espera un hueco para enviar un comando (consume un token).
     ///
     /// Con el cubo lleno vuelve inmediatamente (ráfaga); vacío, espera
-    /// `1 / rate` como máximo. Nunca falla: es puro pacing de envío.
+    /// `1 / rate` como máximo. Nunca falla: es puro pacing de envío. Con
+    /// una ventana de BAN activa ([`RateLimiter::notify_flood_ban`]) espera
+    /// hasta el FIN de la ventana ([`BAN_PENALTY`] como máximo) y entonces
+    /// reintenta: el bucle ya duerme lo que `book_slot` pida.
     pub async fn wait_for_slot(&mut self) {
         loop {
             let wait = self.book_slot(tokio::time::Instant::now());
@@ -120,6 +156,43 @@ impl RateLimiter {
     /// `flood_noted`).
     pub fn notify_flood(&mut self) {
         self.notify_flood_at(tokio::time::Instant::now());
+    }
+
+    /// El servidor reportó flood BAN (`error id=3331`): además de la
+    /// mitigación de [`RateLimiter::notify_flood`] (mitad de rate, cubo
+    /// vacío), el limiter queda EN PAUSA hasta `ahora + BAN_PENALTY`:
+    /// durante la ventana del ban TODO comando responde 3331, así que
+    /// enviar solo acumula errores. Cada aviso re-ancla la ventana (los
+    /// 3331 de comandos ya en vuelo pueden llegar durante la pausa). El
+    /// reloj de recuperación se ancla AL FIN de la ventana: sus
+    /// [`RECOVERY_AFTER`] de silencio cuentan DESPUÉS del ban, no dentro.
+    pub fn notify_flood_ban(&mut self) {
+        self.notify_flood_ban_at(tokio::time::Instant::now());
+    }
+
+    /// `notify_flood_ban` con el instante EXPLÍCITO: mismo efecto, pero el
+    /// ban se ancla al instante dado en vez del reloj real. Privado: así los
+    /// tests ejercitan la ventana y la recuperación con instantes
+    /// sintéticos (mismo patrón que `notify_flood_at`/`book_slot`).
+    fn notify_flood_ban_at(&mut self, now: tokio::time::Instant) {
+        self.notify_flood_at(now);
+        let until = now + BAN_PENALTY;
+        self.ban_until = Some(until);
+        // El reloj de recuperación NO corre durante la ventana: el silencio
+        // (RECOVERY_AFTER) cuenta desde el FIN del ban.
+        self.last_flood = Some(until);
+    }
+
+    /// Espera que queda de la ventana de BAN en curso (`None` = sin ban
+    /// activo). `pub(crate)`: el actor la anota en su log al notar el ban y
+    /// los tests de conexión verifican la pausa sin dormir la ventana real;
+    /// la lógica con reloj sintético vive en `book_slot`.
+    #[must_use]
+    pub(crate) fn ban_wait(&self) -> Option<Duration> {
+        let now = tokio::time::Instant::now();
+        self.ban_until
+            .filter(|until| *until > now)
+            .map(|until| until.saturating_duration_since(now))
     }
 
     /// `notify_flood` con el instante EXPLÍCITO: mismo efecto, pero el flood
@@ -156,7 +229,19 @@ impl RateLimiter {
     /// que falta para acumular uno (sin consumir nada: el llamador duerme y
     /// reintenta). Privado, pero con el instante como parámetro para que los
     /// tests lo ejerzan con reloj sintético.
+    ///
+    /// Con una ventana de BAN activa (`notify_flood_ban`) devuelve el tiempo
+    /// HASTA el fin de la ventana: dentro de ella nada de pacing ni
+    /// recuperación importa (todo comando falla), así que no se recarga el
+    /// cubo ni se sube escalón — `last` se congela y la primera reserva tras
+    /// el ban acredita la ventana entera (capada por la capacidad).
     fn book_slot(&mut self, now: tokio::time::Instant) -> Duration {
+        // El BAN (id 3331) se comprueba PRIMERO: mientras la ventana viva,
+        // el único plazo que importa es su fin (el llamador duerme y
+        // reintenta, igual que con la espera del token).
+        if let Some(until) = self.ban_until.filter(|until| now < *until) {
+            return until.saturating_duration_since(now);
+        }
         // La recarga va ANTES de la recuperación: el tiempo ya transcurrido
         // se acredita a la tarifa VIEJA (conservador; con huecos ≥ 30 s el
         // cubo satura en ambos casos) y el rate nuevo solo afecta al tiempo
@@ -365,6 +450,66 @@ mod tests {
         rl.book_slot(t30 + Duration::from_secs(30));
         assert_eq!(rl.current_rate(), 4.0);
         assert_eq!(rl.take_recovered_rate(), Some(4.0));
+    }
+
+    #[test]
+    fn flood_ban_pausa_book_slot_y_recuperacion_arranca_tras_el_ban() {
+        let mut rl = RateLimiter::new(4);
+        let t0 = tokio::time::Instant::now();
+        rl.notify_flood_ban_at(t0); // mitad 4→2, cubo vacío, ban hasta t0+60
+        assert_eq!(rl.current_rate(), 2.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+
+        // Durante la ventana: espera HASTA el fin del ban (no el 0,5 s del
+        // token; wait_for_slot duerme y reintenta con el mismo bucle).
+        assert_eq!(rl.book_slot(t0), Duration::from_secs(60));
+        assert_eq!(
+            rl.book_slot(t0 + Duration::from_secs(59)),
+            Duration::from_secs(1)
+        );
+
+        // Vencido el ban: token normal (la ventana entera recargó el cubo,
+        // capado por la capacidad). La recuperación AÚN no arranca: sus 30 s
+        // de silencio cuentan desde el FIN del ban (t0+60), no desde el
+        // aviso (t0).
+        let t61 = t0 + Duration::from_secs(61);
+        assert_eq!(rl.book_slot(t61), Duration::ZERO);
+        assert_eq!(rl.current_rate(), 2.0);
+        assert_eq!(rl.take_recovered_rate(), None);
+
+        // Primer escalón: fin de ban + 30 s (t0+90), nunca antes.
+        let t90 = t0 + Duration::from_secs(90);
+        assert_eq!(rl.book_slot(t90), Duration::ZERO);
+        assert_eq!(rl.current_rate(), 3.0, "1 escalón = +25 % de 4 sobre 2");
+        assert_eq!(rl.take_recovered_rate(), Some(3.0));
+    }
+
+    #[test]
+    fn flood_normal_no_fija_ban() {
+        // La mitigación simple (texto de flood sin id de ban) NO pausa: solo
+        // el pacing del token (0,5 s al rate 2/s con el cubo vacío).
+        // Instante sintético = última recarga para evitar el avance real
+        // del reloj entre la construcción y la consulta (patrón de
+        // notify_flood_mitiga_con_piso).
+        let mut rl = RateLimiter::new(4);
+        rl.notify_flood_at(rl.last);
+        assert_eq!(rl.book_slot(rl.last), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn ban_reancla_su_ventana() {
+        // Cada aviso de ban re-ancla la ventana: los 3331 de comandos ya en
+        // vuelo pueden llegar durante la pausa (aquí a t0+59) y alargan el
+        // silencio.
+        let mut rl = RateLimiter::new(4);
+        let t0 = tokio::time::Instant::now();
+        rl.notify_flood_ban_at(t0); // ventana hasta t0+60
+        let t1 = t0 + Duration::from_secs(59);
+        rl.notify_flood_ban_at(t1); // ventana nueva hasta t1+60 = t0+119
+        assert_eq!(rl.book_slot(t1), Duration::from_secs(60));
+        // Vencida la ventana nueva: token normal (el silencio de la
+        // recuperación cuenta desde t1+60).
+        assert_eq!(rl.book_slot(t0 + Duration::from_secs(119)), Duration::ZERO);
     }
 
     #[tokio::test]

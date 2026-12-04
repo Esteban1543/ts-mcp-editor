@@ -90,6 +90,20 @@
 //! de una captura COMPLETA con secciones vacías ya se toleraba (la captura
 //! las deja vacías cuando el servidor responde 1281: servidor vacío, no
 //! parcial).
+//!
+//! # v2 T1 — el restore BARATO de un parcial ([`capture_restore_slice`])
+//!
+//! Restaurar un parcial costaba ~234 s porque su `current` y el pre-snapshot
+//! del [`crate::executor::Executor`] capturaban el servidor ENTERO (~470
+//! comandos cada uno) aunque el diff de un parcial SÓLO mira su rebanada.
+//! [`capture_restore_slice`] captura el estado ACTUAL de las entidades que
+//! el parcial referencia (más los ANCESTROS de canal que el diff necesita
+//! para resolver rutas): 1-4 comandos, mismo plan (la fidelidad del restore
+//! de rebanada ya estaba probada en `docs/perf/v2/fidelidad.md`).
+//! Diferencias intencionales con [`capture_scoped`]: es LENIENTE (una
+//! entidad desaparecida es lo ESPERADO — para eso se restaura: se omite, no
+//! fail-closed) y añade el CONTEXTO de rutas (ancestros) porque el diff
+//! empareja canales por ruta y la ruta sólo resuelve DENTRO de una captura.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1114,6 +1128,203 @@ fn overlay_channels(
     out
 }
 
+/// EN: capture the CURRENT state of the slice a PARTIAL snapshot references
+/// (performance plan v2, T1 — the cheap restore of a partial).
+/// `snapshot_restore` works as `diff(current, restore_target(current,
+/// partial))` + plan; when the TARGET is partial that diff only ever looks
+/// at the partial's slice, so the "current" side needs ONLY the current
+/// state of the entities the partial references — plus the channel
+/// ANCESTORS the diff needs to resolve paths (channels pair by PATH and a
+/// path only resolves INSIDE one capture). This is the lenient sibling of
+/// [`capture_scoped`]: a vanished entity is EXPECTED here (that is why we
+/// are restoring), so it is simply omitted instead of failing closed.
+///
+/// The result keeps the partial's own scope label: it is partial-SHAPED
+/// (empty sections mean "not captured", never "the server is empty"), so
+/// anything that later reads it (a diff, a restore) treats it as a slice.
+/// The executor also uses this for the pre-snapshot of a partial restore
+/// (`Executor::apply_scoped`): the "undo of the undo" needs just that
+/// slice. Caveat: slice semantics cannot DELETE, so the undo is a no-op for
+/// entities the restore re-created (re-run the original operation or
+/// restore a FULL snapshot to undo those).
+/// ES: captura el estado ACTUAL de la rebanada que referencia un snapshot
+/// PARCIAL (plan de rendimiento v2, T1 — el restore barato de un parcial).
+/// `snapshot_restore` funciona como `diff(current, restore_target(current,
+/// parcial))` + plan; cuando el OBJETIVO es parcial ese diff sólo mira la
+/// rebanada del parcial, así que el lado «current» necesita SOLO el estado
+/// actual de las entidades que el parcial referencia — más los ANCESTROS de
+/// canal que el diff necesita para resolver rutas (los canales se emparejan
+/// por RUTA y una ruta sólo resuelve DENTRO de una captura). Es la hermana
+/// LENIENTE de [`capture_scoped`]: una entidad desaparecida aquí es lo
+/// ESPERADO (para eso se restaura), así que se omite en vez de fallar
+/// cerrado.
+///
+/// El resultado conserva la MISMA etiqueta de scope del parcial: tiene
+/// forma de parcial (las secciones vacías son «no capturado», jamás «el
+/// servidor está vacío»), así que quien lo lea después (un diff, un
+/// restore) lo trata como rebanada. El executor también la usa como
+/// pre-snapshot del restore de un parcial (`Executor::apply_scoped`): el
+/// «undo del undo» sólo necesita esa rebanada. Matiz: la semántica de
+/// rebanada no sabe BORRAR, así que ese undo es un no-op para las entidades
+/// que el restore recreó (para deshacerlas, repite la operación original o
+/// restaura un snapshot FULL).
+///
+/// * Contrato: `partial` DEBE ser un parcial ([`Snapshot::is_partial`]);
+///   los callers públicos lo garantizan (fail-safe a captura completa).
+/// * Grupos: la fila actual por id primero, nombre de respaldo (mismo
+///   emparejamiento que [`restore_target`]); desaparecido → se omite.
+/// * Canales: las filas actuales de los cids del parcial (y de sus pares
+///   canal-cliente) MÁS las cadenas de ancestros vivos (la VIVA y la
+///   registrada en el parcial: el lifted del restore monta el row del
+///   parcial y su ruta también debe resolver); desaparecido → se omite.
+/// * `client_perms`/`channel_client_perms`: la fila actual; sin permisos →
+///   sin fila (igual que [`capture`]).
+pub async fn capture_restore_slice(
+    api: &impl SnapshotSource,
+    partial: &Snapshot,
+) -> Result<Snapshot, ApiError> {
+    // Misma base que capture_scoped: server_info (1 comando; campo requerido
+    // del esquema y la rebanada de server_edit) + secciones vacías + scope.
+    let mut snap = partial_base(api, partial.scope.as_deref().unwrap_or("full")).await?;
+
+    // ---- Grupos de servidor: la fila ACTUAL o nada (leniente). ----
+    if !partial.server_groups.is_empty() {
+        let live = api.server_groups().await?;
+        for g in &partial.server_groups {
+            let Some(current) = find_live_group(&live, g.id, &g.name) else {
+                continue; // desaparecido: para eso se restaura
+            };
+            let perms = perms_or_empty(api, &PermTarget::ServerGroup { sgid: current.id }).await?;
+            let members = match api.group_members(current.id).await {
+                Ok(members) => members,
+                Err(e) if is_empty_result(&e) => Vec::new(),
+                Err(e) => return Err(e),
+            };
+            snap.server_groups.push(GroupSnapshot {
+                id: current.id,
+                name: current.name.clone(),
+                type_: current.type_,
+                perms,
+                members: members.into_iter().map(member_of).collect(),
+            });
+        }
+    }
+
+    // ---- Grupos de canal: igual, sin miembros (por diseño → assignments). ----
+    if !partial.channel_groups.is_empty() {
+        let live = api.channel_groups().await?;
+        for g in &partial.channel_groups {
+            let Some(current) = find_live_group(&live, g.id, &g.name) else {
+                continue;
+            };
+            let perms = perms_or_empty(api, &PermTarget::ChannelGroup { cgid: current.id }).await?;
+            snap.channel_groups.push(GroupSnapshot {
+                id: current.id,
+                name: current.name.clone(),
+                type_: current.type_,
+                perms,
+                members: Vec::new(),
+            });
+        }
+    }
+
+    // ---- Canales: filas actuales de los cids del parcial (y de sus pares
+    // canal-cliente) MÁS los ancestros vivos. ----
+    if !partial.channels.is_empty() || !partial.channel_client_perms.is_empty() {
+        let live = api.channels().await?; // Book: 0 comandos
+        let live_parent = |cid: u32| live.iter().find(|c| c.cid == cid).and_then(|c| c.parent);
+        let partial_parent = |cid: u32| {
+            partial
+                .channels
+                .iter()
+                .find(|c| c.cid == cid)
+                .and_then(|c| c.parent)
+        };
+        let mut wanted: BTreeSet<u32> = partial.channels.iter().map(|c| c.cid).collect();
+        for pair in &partial.channel_client_perms {
+            wanted.insert(pair.cid);
+        }
+        // Expansión de ANCESTROS: por cada cid, la cadena del padre VIVO y
+        // también la del padre registrado en el PARCIAL (restore_target monta
+        // el row del parcial: su ruta debe resolver en el lifted), subiendo
+        // hasta la raíz. `insert` repetido corta ciclos defensivos.
+        let starts: Vec<u32> = wanted.iter().copied().collect();
+        for cid in starts {
+            for start in [live_parent(cid), partial_parent(cid)] {
+                let mut cur = start;
+                while let Some(p) = cur.filter(|p| *p != 0) {
+                    if !wanted.insert(p) {
+                        break;
+                    }
+                    cur = live_parent(p);
+                }
+            }
+        }
+        let mut rows: Vec<&crate::model::Channel> =
+            live.iter().filter(|c| wanted.contains(&c.cid)).collect();
+        rows.sort_by_key(|c| c.cid);
+        for ch in rows {
+            let perms = perms_or_empty(api, &PermTarget::Channel { cid: ch.cid }).await?;
+            snap.channels.push(channel_snapshot_of(ch, perms));
+        }
+    }
+
+    // ---- Permisos directos de cliente: la fila actual (sin perms → sin
+    // fila, igual que capture()). ----
+    for cp in &partial.client_perms {
+        let perms = perms_or_empty(api, &PermTarget::Client { cldbid: cp.cldbid }).await?;
+        if perms.is_empty() {
+            continue;
+        }
+        let nickname = nickname_of(api, cp.cldbid).await?;
+        snap.client_perms.push(ClientPerms {
+            cldbid: cp.cldbid,
+            nickname,
+            perms,
+        });
+    }
+
+    // ---- Pares canal-cliente: la fila actual (sin perms → sin fila). ----
+    for pair in &partial.channel_client_perms {
+        let perms = perms_or_empty(
+            api,
+            &PermTarget::ChannelClient {
+                cid: pair.cid,
+                cldbid: pair.cldbid,
+            },
+        )
+        .await?;
+        if perms.is_empty() {
+            continue;
+        }
+        snap.channel_client_perms.push(ChannelClientPerms {
+            cid: pair.cid,
+            cldbid: pair.cldbid,
+            perms,
+        });
+    }
+
+    // Línea `perf` (mismo target que capture_sections/capture_scoped, para
+    // filtrarlas juntas y medir el before/after de v2 T1).
+    tracing::info!(
+        target: "perf",
+        scope = partial.scope.as_deref().unwrap_or("full"),
+        "capture_restore_slice"
+    );
+    Ok(snap)
+}
+
+/// Grupo VIVO que corresponde a la entrada del parcial: por id primero, por
+/// nombre de respaldo — el MISMO emparejamiento que [`restore_target`]
+/// (find_group): un renombre tras la captura sigue encontrando el grupo por
+/// id; un grupo borrado y recreado con otro id, por nombre. `None` =
+/// desaparecido.
+fn find_live_group<'a>(live: &'a [Group], id: u32, name: &str) -> Option<&'a Group> {
+    live.iter()
+        .find(|g| g.id == id)
+        .or_else(|| live.iter().find(|g| g.name == name))
+}
+
 /// Permisos ordenados por nombre (determinismo de las fusiones, igual que
 /// los devuelve el servidor).
 fn sort_perms(perms: &mut [PermEntry]) {
@@ -1208,6 +1419,28 @@ mod tests {
 
     fn pi(name: &str, v: i64) -> PermEntry {
         entry(name, PermValue::Int(v))
+    }
+
+    /// Base de un PARCIAL hecho a mano (secciones vacías + scope).
+    fn partial_snapshot(label: &str) -> Snapshot {
+        Snapshot {
+            schema_version: Snapshot::SCHEMA_VERSION,
+            captured_at: 0,
+            server: crate::api::ServerInfo {
+                version: "1.5.6".into(),
+                platform: "Linux".into(),
+                name: "TeaSpeak Test Server".into(),
+                welcome: String::new(),
+                properties: BTreeMap::new(),
+            },
+            scope: Some(label.to_owned()),
+            channels: Vec::new(),
+            server_groups: Vec::new(),
+            channel_groups: Vec::new(),
+            assignments: Vec::new(),
+            client_perms: Vec::new(),
+            channel_client_perms: Vec::new(),
+        }
     }
 
     /// Entradas con el `id` informativo descartado: el fake lo rellena al
@@ -2141,5 +2374,202 @@ mod tests {
                 .members
         );
         assert_eq!(lifted.channels, current.channels);
+    }
+
+    // ---- v2 T1: capture_restore_slice (el current de un restore parcial) ----
+
+    /// Un parcial con UN canal NO raíz: la rebanada trae la fila ACTUAL del
+    /// canal MÁS la cadena de ANCESTROS (el diff empareja por ruta y la ruta
+    /// sólo resuelve DENTRO de la captura — sin ancestros las filas se
+    /// saltan). El hermano NO ancestro y las secciones ajenas quedan fuera.
+    #[tokio::test]
+    async fn capture_restore_slice_canal_agnade_ancestros_vivos() {
+        let s = seeded();
+        // Parcial de un channel_delete de cid 12 (subárbol {12, 13}).
+        let mut partial = capture_scoped(&s, &CaptureScope::ChannelDelete { cid: 12 })
+            .await
+            .expect("parcial");
+        partial.captured_at = 0;
+
+        let slice = capture_restore_slice(&s, &partial).await.expect("slice");
+        // La MISMA etiqueta del parcial: el resultado tiene forma de parcial.
+        assert_eq!(slice.scope, partial.scope);
+        assert_eq!(
+            slice.scope.as_deref(),
+            Some("minimal:channel_delete"),
+            "la slice es parcial-forma, jamás full"
+        );
+        // Filas: {12, 13} del parcial ∪ ancestro vivo {10}. El hermano 11
+        // NO es ancestro: fuera.
+        assert_eq!(
+            slice.channels.iter().map(|c| c.cid).collect::<Vec<_>>(),
+            vec![10, 12, 13]
+        );
+        // Las rutas resuelven DENTRO de la slice (lo que el diff necesita).
+        assert_eq!(
+            crate::diff::channel_path(&slice, 12).as_deref(),
+            Some("Lobby Ñ/Salón abierto")
+        );
+        assert_eq!(
+            crate::diff::channel_path(&slice, 13).as_deref(),
+            Some("Lobby Ñ/Salón abierto/sub-canal")
+        );
+        // Sólo la rebanada: nada de grupos ni secciones masivas.
+        assert!(slice.server_groups.is_empty());
+        assert!(slice.channel_groups.is_empty());
+        assert!(slice.assignments.is_empty());
+        assert!(slice.client_perms.is_empty());
+        assert!(slice.channel_client_perms.is_empty());
+
+        // Subárbol BORRADO (el caso normal del restore): las filas
+        // desaparecidas se OMITEN (leniente) y quedan SOLO los ancestros.
+        crate::api::ServerApi::delete_channel(&s, 12, true)
+            .await
+            .expect("borrar el subárbol");
+        let slice = capture_restore_slice(&s, &partial)
+            .await
+            .expect("slice tras borrar");
+        assert_eq!(
+            slice.channels.iter().map(|c| c.cid).collect::<Vec<_>>(),
+            vec![10],
+            "12/13 desaparecidos: omitidos; el ancestro 10 queda (contexto de rutas)"
+        );
+    }
+
+    /// Grupos: la fila ACTUAL (miembros, permisos y type vivos) cuando el
+    /// grupo existe; OMITIDA cuando desapareció (leniente — para eso se
+    /// restaura), JAMÁS error.
+    #[tokio::test]
+    async fn capture_restore_slice_grupo_presente_y_desaparecido() {
+        let s = seeded();
+        let partial = capture_scoped(
+            &s,
+            &CaptureScope::GroupRemoveClient {
+                sgid: 20,
+                name: "[mcp-test] VIP".to_owned(),
+            },
+        )
+        .await
+        .expect("parcial");
+
+        // Presente: miembros (sólo conectados: Alicia), permisos enteros y
+        // el type VIVO del grouplist (overlay_groups conserva el vivo).
+        let slice = capture_restore_slice(&s, &partial).await.expect("slice");
+        assert_eq!(slice.server_groups.len(), 1);
+        let g = &slice.server_groups[0];
+        assert_eq!((g.id, g.name.as_str()), (20, "[mcp-test] VIP"));
+        assert_eq!(g.type_, Some(1), "el type vivo (lo conserva el overlay)");
+        assert_eq!(
+            g.members.iter().map(|m| m.cldbid).collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(g.perms.len(), 3, "los permisos actuales enteros");
+        // Sólo la rebanada: canales y secciones masivas vacías.
+        assert!(slice.channels.is_empty());
+        assert!(slice.assignments.is_empty());
+
+        // Desaparecido (group_delete): fila OMITIDA, sin error.
+        crate::api::ServerApi::delete_group(&s, GroupKind::Server, 20, true)
+            .await
+            .expect("borrar el grupo");
+        let slice = capture_restore_slice(&s, &partial)
+            .await
+            .expect("slice leniente");
+        assert!(
+            slice.server_groups.is_empty(),
+            "el grupo borrado se omite (para eso se restaura)"
+        );
+    }
+
+    /// `perm_remove` de un grupo: la slice trae la fila actual del grupo y
+    /// `restore_target` fusiona a nivel de permiso — el diff repone SOLO el
+    /// permiso capturado, igual que con current full (fidelidad T1).
+    #[tokio::test]
+    async fn capture_restore_slice_perm_remove_fusiona_igual_que_full() {
+        let s = seeded();
+        let partial = capture_scoped(
+            &s,
+            &CaptureScope::PermRemove {
+                target: PermTarget::ServerGroup { sgid: 20 },
+                names: vec!["i_client_talk_power".to_owned()],
+            },
+        )
+        .await
+        .expect("parcial");
+        // Simula el post-op: el permiso quitado; los otros dos siguen.
+        s.set_perms(
+            PermTarget::ServerGroup { sgid: 20 },
+            vec![
+                entry("b_playlist_create", PermValue::Bool(true)),
+                entry_ex("b_client_query_create", PermValue::Bool(true), true, false),
+            ],
+        );
+
+        // Camino REBANADA: slice + restore_target + diff.
+        let slice = capture_restore_slice(&s, &partial).await.expect("slice");
+        let lifted = restore_target(&slice, &partial);
+        let delta_scoped = crate::diff::diff(&slice, &lifted);
+
+        // Camino FULL (histórico): capture + restore_target + diff.
+        let current = capture(&s).await.expect("current full");
+        let lifted_full = restore_target(&current, &partial);
+        let delta_full = crate::diff::diff(&current, &lifted_full);
+
+        // El diff de la rebanada == el del camino full (sólo el permiso).
+        assert_eq!(
+            delta_scoped.summary(),
+            delta_full.summary(),
+            "mismo diff con current de rebanada"
+        );
+        assert_eq!(delta_scoped.server_groups.len(), 1);
+        assert_eq!(delta_full.server_groups.len(), 1);
+    }
+
+    /// `client_perms`/`channel_client_perms`: la fila actual del par
+    /// referenciado; el canal del par entra (la ruta de la clave resuelve) y
+    /// un cliente sin permisos hoy NO genera fila (igual que `capture`).
+    #[tokio::test]
+    async fn capture_restore_slice_cliente_y_par_con_canal() {
+        let s = seeded();
+        // Parcial hecho a mano de un perm_remove(ChannelClient{11,2}).
+        let mut partial = partial_snapshot("minimal:perm_remove");
+        partial.channel_client_perms.push(ChannelClientPerms {
+            cid: 11,
+            cldbid: 2,
+            perms: vec![pi("i_client_talk_power", 30)],
+        });
+        partial.client_perms.push(ClientPerms {
+            cldbid: 2,
+            nickname: "Alicia".into(),
+            perms: vec![entry("b_video_screen", PermValue::Bool(true))],
+        });
+
+        let slice = capture_restore_slice(&s, &partial).await.expect("slice");
+        // El canal del par (11) y SUS ancestros (10) entran: sin ellos la
+        // clave "{ruta}#cldbid" no resuelve y el diff saltaría la fila.
+        assert_eq!(
+            slice.channels.iter().map(|c| c.cid).collect::<Vec<_>>(),
+            vec![10, 11]
+        );
+        assert_eq!(slice.client_perms.len(), 1);
+        assert_eq!(slice.client_perms[0].cldbid, 2);
+        assert_eq!(slice.client_perms[0].nickname, "Alicia");
+        assert_eq!(slice.channel_client_perms.len(), 1);
+        assert_eq!(
+            (
+                slice.channel_client_perms[0].cid,
+                slice.channel_client_perms[0].cldbid
+            ),
+            (11, 2)
+        );
+
+        // Sin permisos hoy → sin fila (como capture()).
+        s.set_perms(PermTarget::Client { cldbid: 2 }, vec![]);
+        s.set_perms(PermTarget::ChannelClient { cid: 11, cldbid: 2 }, vec![]);
+        let slice = capture_restore_slice(&s, &partial)
+            .await
+            .expect("slice vacía de perms");
+        assert!(slice.client_perms.is_empty());
+        assert!(slice.channel_client_perms.is_empty());
     }
 }
